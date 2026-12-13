@@ -27,8 +27,11 @@ export function stripInlineCode(line) {
 
 /** GitHub heading anchor: lowercase, drop punctuation (keep letters, digits, `_`, `-`), spaces to `-`. */
 export function slug(heading) {
-  return heading
-    .replace(/<[^>]+>/g, '')
+  // Drop inline HTML tags until none is left (one pass can leave a tag formed from the pieces).
+  // The result is only compared with link anchors, never rendered.
+  let text = heading, prev;
+  do { prev = text; text = text.replace(/<[^<>]*>/g, ''); } while (text !== prev);
+  return text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\p{M}_\- ]/gu, '')

@@ -18,6 +18,7 @@ test('slug follows GitHub heading anchors', () => {
   assert.equal(slug('Configuration (`.contrib-ai.yml`)'), 'configuration-contrib-aiyml');
   assert.equal(slug('Budget proxy (E3a, in progress, not audited)'), 'budget-proxy-e3a-in-progress-not-audited');
   assert.equal(slug('See [the plan](x.md) <b>now</b>'), 'see-the-plan-now');
+  assert.equal(slug('a <<b>i>x'), 'a-x');
   assert.equal(slug('Écrire_vite - ok'), 'écrire_vite---ok');
 });
 
