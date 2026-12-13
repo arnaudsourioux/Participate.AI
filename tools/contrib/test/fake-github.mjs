@@ -1,4 +1,6 @@
 // In-memory GitHub used by tests: implements only the endpoints the tools call.
+import http from 'node:http';
+
 export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
   let nextId = 1000;
   const db = { reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
@@ -14,8 +16,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       db.comments.push(c);
       return c;
     },
-    addPull(number, { login, body, files = [], merged_at = null, state = 'open', updated_at = merged_at || '2026-12-01T00:00:00Z' }) {
-      const pr = { number, user: { login }, body, head: { sha: `sha${number}` }, merged_at, state, updated_at };
+    addPull(number, { login, body, files = [], merged_at = null, state = 'open', updated_at = merged_at || '2026-12-01T00:00:00Z', sha = `sha${number}`, headRepo = null }) {
+      const pr = { number, user: { login }, body, head: { sha, ...(headRepo ? { repo: { full_name: headRepo } } : {}) }, merged_at, state, updated_at };
       db.pulls.set(number, pr); db.files.set(number, files);
       return pr;
     },
@@ -24,8 +26,11 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
 
   api.actor = null;
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  /** Fault injection: requests whose "METHOD path" matches one of these regexps get a 500. */
+  api.failOn = [];
   api.fetch = async (url, { method = 'GET', body } = {}) => {
     const u = new URL(url); const p = u.pathname.replace(`/repos/${repo}`, ''); const b = body ? JSON.parse(body) : null;
+    if (api.failOn.some((re) => re.test(`${method} ${p}`))) return json({ message: 'fake: injected failure' }, 500);
     let m;
     if (method === 'GET' && p === '/search/issues') {
       const author = (u.searchParams.get('q').match(/author:(\S+)/) || [])[1];
@@ -66,6 +71,21 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     }
     if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
     return json({ message: `fake: unhandled ${method} ${p}` }, 500);
+  };
+  /** Serve the fake over HTTP on 127.0.0.1, for processes started by tests (CLI, MCP server). */
+  api.serve = async () => {
+    api.requests = [];
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = chunks.length ? Buffer.concat(chunks).toString('utf8') : undefined;
+      api.requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization || null });
+      const r = await api.fetch(`http://${req.headers.host}${req.url}`, { method: req.method, body });
+      res.writeHead(r.status, Object.fromEntries(r.headers));
+      res.end(Buffer.from(await r.arrayBuffer()));
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((ok) => { server.closeAllConnections(); server.close(ok); }) };
   };
   return api;
 }

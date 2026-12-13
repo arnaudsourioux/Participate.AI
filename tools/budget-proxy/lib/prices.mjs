@@ -42,6 +42,8 @@ export function loadPriceTable(json, { publicKey, maxAgeDays = 30, now = Date.no
     const t = typeof json === 'string' ? JSON.parse(json) : json;
     if (!t || typeof t !== 'object') return { ok: false, reason: 'price table missing' };
     if (!publicKey) return { ok: false, reason: 'no public key to check the price table' };
+    // A non-numeric maximum age would make the age check always pass.
+    if (!(maxAgeDays > 0)) return { ok: false, reason: 'maximum price table age must be a positive number of days' };
     if (typeof t.signature !== 'string') return { ok: false, reason: 'price table is not signed' };
     const good = crypto.verify(null, Buffer.from(signedPart(t)), publicKey, Buffer.from(t.signature, 'base64'));
     if (!good) return { ok: false, reason: 'bad price table signature' };
@@ -105,7 +107,8 @@ export function worstCaseCost(table, rawBody) {
   return { ok: true, micros: Math.ceil(inputTokens * inputPrice + maxTokens * p.output), maxTokens };
 }
 
-const n = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
+// A missing count is zero; a present one that is not a non-negative integer is malformed (NaN, refused below).
+const n = (v) => (v === undefined || v === null ? 0 : Number.isSafeInteger(v) && v >= 0 ? v : NaN);
 
 /**
  * Actual cost in micro-dollars from a provider `usage` object (Anthropic or OpenAI names).
@@ -125,6 +128,7 @@ export function actualCost(table, model, usage) {
   } else {
     return { ok: false, reason: 'unrecognised usage object' };
   }
+  if (![input, output, cacheWrite, cacheRead].every(Number.isFinite)) return { ok: false, reason: 'invalid token count in usage' };
   const p = pricesFor(table, model, input + cacheWrite + cacheRead);
   if (!p) return { ok: false, reason: `unknown model: ${model}` };
   return { ok: true, micros: Math.ceil(input * p.input + output * p.output + cacheWrite * p.cache_write + cacheRead * p.cache_read) };

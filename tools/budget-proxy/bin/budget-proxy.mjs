@@ -31,5 +31,10 @@ const ledger = openLedger({ dir: env.BUDGET_DIR || '.budget', capUsd });
 const s = ledger.status();
 if (s.state !== 'ok') die(`ledger ${s.state}: ${s.reason || 'operator review needed'}`);
 const port = Number(env.BUDGET_PORT || 8787);
-createProxy({ ledger, table: prices.table, apiKey, upstream: env.BUDGET_UPSTREAM_URL, log: (m) => console.error(`budget-proxy: ${m}`) })
-  .listen(port, '127.0.0.1', () => console.error(`budget-proxy: http://127.0.0.1:${port}, cap ${s.cap_usd} USD, remaining ${s.remaining_usd} USD`));
+const server = createProxy({ ledger, table: prices.table, apiKey, upstream: env.BUDGET_UPSTREAM_URL, log: (m) => console.error(`budget-proxy: ${m}`) });
+// BUDGET_PORT=0 picks a free port: print the one actually bound.
+server.listen(port, '127.0.0.1', () => console.error(`budget-proxy: http://127.0.0.1:${server.address().port}, cap ${s.cap_usd} USD, remaining ${s.remaining_usd} USD`));
+// On SIGINT/SIGTERM, let running requests settle their reservations, then close the journal. A second signal kills.
+const stop = () => server.close(() => { ledger.close(); process.exit(0); });
+process.once('SIGINT', stop);
+process.once('SIGTERM', stop);

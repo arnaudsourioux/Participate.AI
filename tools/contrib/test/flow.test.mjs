@@ -185,6 +185,27 @@ test('peer review through issue comments: eligibility from merged PRs, verdicts 
   assert.equal(st.lease.user, 'alice', 'the task lease is untouched');
 });
 
+test('review evidence that looks like the end of the state comment does not reset the task', async () => {
+  const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 1\npaths:\n  allow: ["src/**"]\n' });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  await checkPR(gh, repo, fake.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] }), { now: t0 });
+  fake.addPull(3, { login: 'bob', body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
+  fake.comment(1, 'bob', '/claim-review\nOrganization: Beta"} -->');
+  fake.comment(1, 'bob', '/review accept ran tests"} --> <!-- contrib-ai:state {"lease":null,"last":0} -->');
+  await reconcileIssue(gh, repo, 1, { now: at(5), log: quiet });
+  fake.comment(1, 'carol', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: at(6), log: quiet });
+  const st = state(fake, 1);
+  assert.ok(st, 'state still decodes');
+  assert.deepEqual([st.lease.user, st.pr], ['alice', 12]);
+  assert.equal(st.reviews[0].verdict, 'accept');
+  assert.ok(fake.db.comments.some((c) => /@carol refused: already reserved by @alice/.test(c.body)));
+  assert.equal(fake.db.reactions.filter((r) => r.content === '+1').length, 3, 'no command was replayed');
+});
+
 test('contrib-ai/review status follows the reviews; registry credits reviewers; off = nothing', async () => {
   const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 2\npaths:\n  allow: ["src/**"]\n' });
   const gh = client({ token: 'x', fetchImpl: fake.fetch });
@@ -249,4 +270,133 @@ test('incremental registry: same result as a full scan, no double count in the o
 
   // no previous, or an unusable one: full scan
   assert.equal(strip(await buildRegistry(gh, [repo], { now: new Date(iso(28)), previous: { junk: true } })), strip(full));
+});
+
+test('closed task refuses commands; plain comments are skipped once', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1, { state: 'closed' });
+  fake.comment(1, 'alice', 'Is this still needed?');
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  assert.equal(state(fake, 1).lease, null);
+  assert.ok(fake.db.comments.some((c) => /@alice refused: task is closed/.test(c.body)));
+  assert.deepEqual(fake.db.reactions.map((r) => r.content), ['-1']);
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  assert.equal(fake.db.reactions.length, 1, 'not reprocessed');
+});
+
+test('review commands before any PR are refused', async () => {
+  const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 1\n' });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  fake.addIssue(1);
+  fake.comment(1, 'bob', '/claim-review');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  assert.ok(fake.db.comments.some((c) => /@bob refused: there is no pull request to review yet/.test(c.body)));
+});
+
+test('linked PR closed without merge: task released, label removed; unrelated PRs ignored', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  const pr = fake.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] });
+  await checkPR(gh, repo, pr, { now: t0 });
+  const before = JSON.stringify(state(fake, 1));
+  await closedPR(gh, repo, fake.addPull(13, { login: 'maint', body: 'no task', state: 'closed' }), { now: at(1) });
+  await closedPR(gh, repo, fake.addPull(14, { login: 'alice', body: prBody(1), state: 'closed' }), { now: at(1) });
+  await closedPR(gh, repo, fake.addPull(15, { login: 'alice', body: prBody(99), state: 'closed' }), { now: at(1) });
+  assert.equal(JSON.stringify(state(fake, 1)), before, 'other PRs do not touch the task');
+  pr.state = 'closed';
+  await closedPR(gh, repo, pr, { now: at(2) });
+  const st = state(fake, 1);
+  assert.deepEqual([st.lease, st.pr, st.done, st.history.at(-1).event], [null, null, undefined, 'PR #12 closed without merge']);
+  assert.ok(!fake.db.issues.get(1).labels.some((l) => l.name === 'contrib:claimed'));
+  fake.comment(1, 'bob', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: at(3), log: quiet });
+  assert.equal(state(fake, 1).lease.user, 'bob', 'free for someone else');
+});
+
+test('workflow_run: a fork PR with the same head SHA from another repository is not matched', async () => {
+  const { fake, gh } = setup();
+  fake.addPull(20, { login: 'mallory', body: 'x', sha: 'abc', headRepo: 'mallory/proj' });
+  fake.addPull(21, { login: 'alice', body: 'y', sha: 'abc', headRepo: 'alice/proj' });
+  assert.equal((await findPRForRun(gh, repo, { head_sha: 'abc', head_repository: { full_name: 'alice/proj' } })).number, 21);
+  assert.equal(await findPRForRun(gh, repo, { head_sha: 'abc', head_repository: { full_name: 'eve/proj' } }), null);
+});
+
+test('PR check comment is updated in place, never duplicated; plain PRs get a warning, not a block', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  const pr = fake.addPull(12, { login: 'alice', body: prBody(1), files: ['README.md'] });
+  const checks = () => fake.db.comments.filter((c) => c.issue === 12 && c.body.includes('contrib-ai:check'));
+  await checkPR(gh, repo, pr, { now: t0 });
+  assert.match(checks()[0].body, /blocking[\s\S]*outside allowed scope: README.md/);
+  fake.db.files.set(12, ['src/a.js']);
+  await checkPR(gh, repo, pr, { now: t0 });
+  assert.match(checks()[0].body, /check: warning[\s\S]*evidence section incomplete/);
+  pr.body = `## What I checked\nx\n## Result\nx\n## Evidence\nx\n## Limitations\nx\n## Next useful check\nx\n\n${prBody(1)}`;
+  await checkPR(gh, repo, pr, { now: t0 });
+  await checkPR(gh, repo, pr, { now: t0 });
+  assert.equal(checks().length, 1);
+  assert.match(checks()[0].body, /check: OK\*\* \(task #1, agent Codex, model gpt-5\)/);
+  assert.equal(fake.db.statuses.at(-1).description, 'Task #1 OK');
+
+  const plain = fake.addPull(30, { login: 'maint', body: 'Refactor', files: ['.github/x.yml'] });
+  const v = await checkPR(gh, repo, plain, { now: t0 });
+  assert.deepEqual([v.blocking, fake.db.statuses.at(-1).state], [false, 'success']);
+  assert.match(fake.db.comments.filter((c) => c.issue === 30).at(-1).body, /check: warning/);
+});
+
+test('a PR that names a pull request as its task is blocked and changes no state', async () => {
+  const { fake, gh } = setup();
+  fake.addPull(5, { login: 'mallory', body: 'x' });
+  const v = await checkPR(gh, repo, fake.addPull(12, { login: 'mallory', body: prBody(5, 'mallory'), files: ['src/a.js'] }), { now: t0 });
+  assert.equal(v.blocking, true);
+  assert.match(v.errors.join(), /#5 is not a task issue/);
+  assert.equal(fake.stateOf(5), undefined);
+});
+
+test('registry lists a project with no merged PR with zero counts', async () => {
+  const { gh } = setup();
+  const reg = await buildRegistry(gh, [repo], { now: t0 });
+  assert.deepEqual(reg.contributions, []);
+  const { merged, via_platform, contributors, first_contribution, open_tasks, license } = reg.projects[0];
+  assert.deepEqual({ merged, via_platform, contributors, first_contribution, open_tasks, license }, { merged: 0, via_platform: 0, contributors: 0, first_contribution: null, open_tasks: 0, license: 'Apache-2.0' });
+});
+
+test('GitHub API failures: fail closed, never lose a command or a lease', async () => {
+  const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 1\npaths:\n  allow: ["src/**"]\n' });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  fake.addIssue(1);
+  fake.failOn = [/^POST \/issues\/comments\/\d+\/reactions$/];
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  assert.equal(state(fake, 1).lease.user, 'alice', 'a failed reaction does not undo the claim');
+
+  await checkPR(gh, repo, fake.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] }), { now: t0 });
+  fake.addPull(3, { login: 'bob', body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
+  const refused = (re) => fake.db.comments.some((c) => re.test(c.body));
+  fake.failOn = [/^GET \/search\/issues$/];
+  fake.comment(1, 'bob', '/claim-review');
+  await reconcileIssue(gh, repo, 1, { now: at(5), log: quiet });
+  assert.ok(refused(/@bob refused: reviewers need at least 1 merged/), 'search down: eligibility unknown, refused');
+  fake.failOn = [/^GET \/pulls\/12$/];
+  fake.comment(1, 'alice', '/claim-review');
+  await reconcileIssue(gh, repo, 1, { now: at(6), log: quiet });
+  assert.ok(refused(/@alice refused: could not read the pull request/), 'PR unreadable: the author cannot slip in as a reviewer');
+  assert.deepEqual([state(fake, 1).lease.user, state(fake, 1).pr, state(fake, 1).reviews], ['alice', 12, []], 'an unreadable PR does not free the task');
+
+  fake.failOn = [/^GET \/issues\/1\/comments$/];
+  const reg = await buildRegistry(gh, [repo], { now: at(10) });
+  assert.equal(reg.contributions.length, 1, 'registry still lists the PR when its task state is unreadable');
+  fake.failOn = [];
+});
+
+test('a PR naming a task that does not exist is blocked', async () => {
+  const { fake, gh } = setup();
+  const v = await checkPR(gh, repo, fake.addPull(12, { login: 'alice', body: prBody(77), files: ['src/a.js'] }), { now: t0 });
+  assert.equal(v.blocking, true);
+  assert.match(v.errors.join(), /#77 is not a task issue/);
 });

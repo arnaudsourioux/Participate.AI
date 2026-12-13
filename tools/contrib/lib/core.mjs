@@ -76,7 +76,9 @@ export function renderState(state) {
     status += `\nPeer reviews: ${parts.join(', ')}. Review with \`/claim-review\`, then \`/review accept|fix <evidence>\`.`;
   }
   const hist = state.history.slice(-5).map((h) => `- ${fmt(h.at)} @${h.user} ${h.event}${h.reason ? ` (${h.reason})` : ''}`).join('\n');
-  return `**Task status:** ${status}\n${hist ? `\n<details><summary>History</summary>\n\n${hist}\n</details>\n` : ''}\n<!-- ${STATE_MARKER} ${JSON.stringify(state)} -->`;
+  // Escape < and > so user text in the state (review evidence, organization) cannot close the hidden block early.
+  const hidden = JSON.stringify(state).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  return `**Task status:** ${status}\n${hist ? `\n<details><summary>History</summary>\n\n${hist}\n</details>\n` : ''}\n<!-- ${STATE_MARKER} ${hidden} -->`;
 }
 
 export const isActive = (lease, now) => !!lease && Date.parse(lease.expiresAt) > now.getTime();
@@ -332,6 +334,8 @@ export function applyReviewCommand(input, command, { actor, now, config, prAutho
   const mine = state.reviews.find((r) => r.user === actor);
 
   if (command.cmd === 'claim-review') {
+    // Without the PR author the self-review rule cannot be checked: refuse rather than guess.
+    if (!prAuthor) return { state, ok: false, message: 'could not read the pull request; try again later' };
     if (actor === prAuthor) return { state, ok: false, message: 'you cannot review your own pull request' };
     if (command.organization && prOrganization && command.organization.toLowerCase() === prOrganization.toLowerCase()) return { state, ok: false, message: 'a reviewer cannot be from the author\'s organization' };
     if (mine) return { state, ok: mine.status === 'reserved', message: mine.status === 'reserved' ? 'already yours' : 'you already reviewed this pull request; use /review to change your verdict' };

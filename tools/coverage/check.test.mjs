@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseLcov, compare } from './check.mjs';
+import { parseLcov, compare, sourceFiles } from './check.mjs';
 
 test('parseLcov sums package files and ignores tests', () => {
   const lcov = ['SF:/p/lib/a.mjs', 'FNF:4', 'FNH:3', 'BRF:10', 'BRH:5', 'LF:100', 'LH:90', 'end_of_record',
@@ -17,4 +17,10 @@ test('compare reports drops only', () => {
   assert.deepEqual(compare(base, { a: { lines: 90, branches: 81, functions: 70 } }), []);
   assert.deepEqual(compare(base, { a: { lines: 89.99, branches: 80, functions: 70 } }), ['a lines: 89.99% < 90%']);
   assert.deepEqual(compare(base, {}), ['a: not measured']);
+});
+
+test('sourceFiles lists package code, not tests or dependencies', () => {
+  const files = sourceFiles(new URL('../budget-proxy', import.meta.url).pathname).sort();
+  assert.deepEqual(files, ['bin/budget-proxy.mjs', 'bin/sign-prices.mjs', 'lib/ledger.mjs', 'lib/prices.mjs', 'lib/server.mjs']);
+  assert.ok(sourceFiles(new URL('../contrib', import.meta.url).pathname).every((f) => !f.startsWith('node_modules') && !f.startsWith('test')));
 });
