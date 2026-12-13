@@ -40,7 +40,7 @@ npm test --prefix tools/contrib
 ```
 
 ## Status
-Milestones E1-E2 run on this repository: tasks, reservation, PR check, expiry sweep, registry and catalogue were tested end to end on GitHub with two accounts (2026-12-13). Peer review is available and off by default. The budget proxy (`tools/budget-proxy/`, milestone E3a) is in progress and not audited. E0 (first external project) is planned: installer and reusable workflows (#42, #43, #50) and a complete contributor flow from the MCP server (#44-#49). No external contributors yet.
+Milestones E1-E2 run on this repository: tasks, reservation, PR check, expiry sweep, registry and catalogue were tested end to end on GitHub with two accounts (2026-12-13). Peer review is available and off by default. The budget proxy (`tools/budget-proxy/`, milestone E3a) is in progress and not audited. E0 (first external project) is planned: installer, adoption guide and reusable workflows (#42, #43, #50) and a complete contributor flow from the MCP server (#44-#49). No external contributors yet.
 
 ## License
 Apache 2.0 (`LICENSE`), provisional. The license of a future hosted orchestrator is still open.

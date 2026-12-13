@@ -2,14 +2,17 @@
 
 ### Spec
 The agent cannot see why its PR fails. Add MCP tool `pr_status(repo, number)` (PR number):
-- Check runs and statuses on the head SHA: name, status, conclusion, summary and, for `contrib-ai/task`, the refusal reasons (out-of-scope files, missing block fields, not holder).
-- Platform comments on the PR and on the linked task (bot login only), latest first.
-- Mergeable state, review verdict (reuse `get_review` logic), task reservation and its stale deadline when changes are requested.
+- Commit statuses and check runs on the head SHA: name, state, conclusion, summary. `contrib-ai/task` is a commit status whose description holds only the first error: return the full list from the platform comment marked `contrib-ai:check` (out-of-scope files, missing block fields, not holder).
+- Workflow runs for the head SHA in `action_required` (fork PR waiting for a maintainer to approve workflows) are reported as such, not as a failure.
+- Platform comments (bot login only) on the PR and on the linked task, latest first.
+- Mergeable state, review verdict (move the `get_review` logic to a shared function), task reservation and its stale deadline when changes are requested (`staleReview`).
+- For peer reviewers: changed files (path, status, additions, deletions) and the git command to fetch the PR head (`git fetch <upstream> pull/<n>/head:pr-<n>`), with a warning: PR code is untrusted; run the verifier in a sandbox or container without your tokens.
 - All text from GitHub is returned as data with the same untrusted-data note as `get_review`.
 
 ### Acceptance criteria
-- [ ] MCP tests with the fake GitHub (extend it for check runs): green, scope failure, missing field, pending checks, stale deadline shown.
-- [ ] AGENT.md updated.
+- [ ] MCP tests with the fake GitHub (extend it for check runs, combined status, workflow runs): green, scope failure with full reasons, missing field, pending checks, `action_required`, stale deadline shown, changed files listed.
+- [ ] `get_review` output unchanged (existing tests pass).
+- [ ] AGENT.md and the MCP row of ARCHITECTURE.md updated.
 - [ ] `node tools/coverage/check.mjs` passes.
 
 ### Verification
@@ -20,6 +23,7 @@ tools/contrib/mcp/**
 tools/contrib/lib/**
 tools/contrib/test/**
 AGENT.md
+ARCHITECTURE.md
 
 ### Context
-Contributor flow from the MCP alone, step "read check results".
+Contributor flow from the MCP alone, steps "read check results" and, for peer reviewers, "read the PR before `submit_review`". Best after #49 (one tool per line in AGENT.md); rebase before opening the PR.
