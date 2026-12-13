@@ -5,8 +5,8 @@ One required status, `ci-ok`, that passes only when every other check on a PR co
 `.github/workflows/ci-gate.yml` runs `bin/ci-gate.mjs` on `workflow_run` of `contrib-ai PR event`, from the default branch (a PR cannot change the gate that judges it). The script:
 
 1. posts `ci-ok` pending on the PR head SHA;
-2. every 15 s, reads the commit's check runs (latest per name) and combined status;
-3. posts **failure** as soon as a check run ends in anything other than `success`, `neutral` or `skipped`, or a status is `failure` or `error`;
+2. every 30 s, reads the commit's check runs (latest per app and name) and combined status; a network error, 429 or 5xx is retried 3 times (2, 4, 8 s) before the gate posts `error`;
+3. posts **failure** as soon as a check run ends in anything other than `success`, `neutral` or `skipped`, or a status is `failure` or `error`, or a check run carries the gate's own name (a job named `ci-ok` could satisfy the required check in its place);
 4. posts **success** when nothing is pending and two polls in a row give the same result (a check that registers late gets one interval to appear);
 5. posts **failure** after the timeout, naming what it still waited for.
 

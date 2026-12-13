@@ -4,7 +4,7 @@ import { evaluate, latestRuns, describe, listAll, waitForGate, config, main, fet
 import { run } from '../bin/ci-gate.mjs';
 
 const SHA = 'a'.repeat(40);
-const run_ = (name, status, conclusion = null, id = 1) => ({ id, name, status, conclusion });
+const run_ = (name, status, conclusion = null, id = 1, app = 15368) => ({ id, name, status, conclusion, app: { id: app } });
 const st = (context, state) => ({ context, state });
 const task = st('contrib-ai/task', 'success');
 
@@ -27,9 +27,16 @@ function fakeGitHub(frames, { pageSize = 100, failGet = false } = {}) {
   return gh;
 }
 
-test('latestRuns keeps the highest id per name', () => {
+test('latestRuns keeps the highest id per app and name', () => {
   assert.deepEqual(latestRuns([run_('t', 'completed', 'failure', 1), run_('t', 'completed', 'success', 2), run_('u', 'queued', null, 3)]).map((r) => r.id).sort(), [2, 3]);
   assert.equal(latestRuns([run_('t', 'completed', 'success', 5), run_('t', 'completed', 'failure', 4)])[0].conclusion, 'success');
+  assert.equal(latestRuns([run_('t', 'completed', 'failure', 1, 1), run_('t', 'completed', 'success', 2, 2)]).length, 2, 'another app cannot hide a run');
+  assert.equal(latestRuns([{ id: 1, name: 't' }, { id: 2, name: 't' }]).length, 1, 'runs without app');
+});
+
+test('evaluate: a same-named passing run from another app does not hide a failure', () => {
+  const v = evaluate({ checkRuns: [run_('test', 'completed', 'failure', 1, 1), run_('test', 'completed', 'success', 2, 2)], statuses: [task] });
+  assert.deepEqual([v.state, v.failed], ['failure', ['test']]);
 });
 
 test('evaluate: success, neutral and skipped pass; other conclusions and states fail', () => {
@@ -59,11 +66,17 @@ test('evaluate: failure wins over pending', () => {
 });
 
 test('evaluate: ignores itself and excluded contexts, even when failing or pending', () => {
-  const v = evaluate({ checkRuns: [run_('ci-ok', 'in_progress'), run_('test', 'completed', 'success')], statuses: [task, st('ci-ok', 'failure'), st('contrib-ai/review', 'pending')] });
+  const v = evaluate({ checkRuns: [run_('test', 'completed', 'success')], statuses: [task, st('ci-ok', 'failure'), st('contrib-ai/review', 'pending')] });
   assert.equal(v.state, 'success');
   assert.equal(evaluate({ checkRuns: [], statuses: [], expect: ['ci-ok'] }).state, 'success', 'never waits for itself');
   assert.equal(evaluate({ checkRuns: [run_('x', 'completed', 'failure')], statuses: [], expect: [], exclude: ['x'] }).state, 'success');
   assert.equal(evaluate({ checkRuns: [], statuses: [st('gate', 'pending')], self: 'gate', expect: [] }).state, 'success');
+});
+
+test('evaluate: a check run named like the gate fails it (it could stand in for the required status)', () => {
+  const v = evaluate({ checkRuns: [run_('ci-ok', 'completed', 'success'), run_('test', 'completed', 'success')], statuses: [task] });
+  assert.deepEqual([v.state, v.failed], ['failure', ['ci-ok (check run)']]);
+  assert.equal(evaluate({ checkRuns: [run_('gate', 'queued')], statuses: [], self: 'gate', expect: [] }).state, 'failure');
 });
 
 test('evaluate: key changes when the picture changes', () => {
@@ -214,7 +227,20 @@ test('fetchClient sends authenticated JSON requests and throws on HTTP errors', 
   assert.equal(calls[1].init.body, '{"x":1}');
   await assert.rejects(gh.get('/boom'), /422 bad/);
   await assert.rejects(gh.get('/nojson'), /502$/);
+  assert.equal(calls.filter((c) => c.url.endsWith('/boom')).length, 1, '4xx is not retried');
+  assert.equal(calls.filter((c) => c.url.endsWith('/nojson')).length, 4, '5xx is retried 3 times');
   assert.equal(typeof fetchClient('t').get, 'function', 'defaults to global fetch');
+});
+
+test('fetchClient retries network errors, 429 and 5xx with a doubling delay, then succeeds', async () => {
+  const replies = [() => { throw new Error('ECONNRESET'); }, () => ({ ok: false, status: 429, json: async () => ({}) }), () => ({ ok: false, status: 503, json: async () => ({}) }), () => ({ ok: true, status: 200, json: async () => ({ ok: 2 }) })];
+  let n = 0;
+  const waits = [];
+  const gh = fetchClient('t', { fetchImpl: async () => replies[n++](), sleep: async (ms) => { waits.push(ms); } });
+  assert.deepEqual(await gh.get('/a'), { ok: 2 });
+  assert.deepEqual(waits, [2000, 4000, 8000]);
+  const down = fetchClient('t', { fetchImpl: async () => { throw new Error('ENOTFOUND'); }, retries: 1, retryDelayMs: 1 });
+  await assert.rejects(down.get('/a'), /GET \/a -> ENOTFOUND/);
 });
 
 test('bin run exits 2 without settings', async () => {

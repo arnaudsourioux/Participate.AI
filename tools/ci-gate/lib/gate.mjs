@@ -4,13 +4,19 @@
 
 /** Check run conclusions that count as passed. Anything else (failure, cancelled, timed_out, action_required, stale, startup_failure...) fails. */
 export const OK_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
-export const DEFAULTS = { self: 'ci-ok', expect: ['contrib-ai/task'], exclude: ['contrib-ai/review'], intervalMs: 15_000, timeoutMs: 30 * 60_000 };
+export const DEFAULTS = { self: 'ci-ok', expect: ['contrib-ai/task'], exclude: ['contrib-ai/review'], intervalMs: 30_000, timeoutMs: 30 * 60_000 };
 const SHA = /^[0-9a-f]{40}$/;
 
-/** Keep the latest check run per name (a re-run creates a new run with a higher id). */
+/**
+ * Keep the latest check run per app and name (a re-run creates a new run with a higher id).
+ * The app is part of the key so a same-named run from another app cannot hide a failing one.
+ */
 export function latestRuns(runs) {
   const by = new Map();
-  for (const r of runs) if (!by.has(r.name) || by.get(r.name).id < r.id) by.set(r.name, r);
+  for (const r of runs) {
+    const k = `${r.app?.id ?? ''}/${r.name}`;
+    if (!by.has(k) || by.get(k).id < r.id) by.set(k, r);
+  }
   return [...by.values()];
 }
 
@@ -22,6 +28,9 @@ export function evaluate({ checkRuns, statuses, self = DEFAULTS.self, expect = D
   const skip = new Set([self, ...exclude]);
   const failed = [], pending = [], passed = [];
   for (const r of latestRuns(checkRuns)) {
+    // The gate posts a commit status, never a check run on the PR head: a check run with its name
+    // (e.g. a job added by the PR) could satisfy the required check in its place, so it fails the gate.
+    if (r.name === self) { failed.push(`${self} (check run)`); continue; }
     if (skip.has(r.name)) continue;
     if (r.status !== 'completed') pending.push(r.name);
     else (OK_CONCLUSIONS.has(r.conclusion) ? passed : failed).push(r.name);
@@ -129,16 +138,37 @@ export async function main({ env, client, sleep, now = Date.now, log = console.l
   }
 }
 
-/** Minimal REST client on fetch. */
-export function fetchClient(token, { api = 'https://api.github.com', fetchImpl = fetch } = {}) {
-  async function req(method, path, body) {
-    const res = await fetchImpl(api + path, {
-      method,
-      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'participate-ai-ci-gate', authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+/** HTTP statuses worth retrying: rate limit and server errors. */
+const RETRY_STATUS = (status) => status === 429 || status >= 500;
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Minimal REST client on fetch. Network errors, 429 and 5xx are retried `retries` times with a
+ * doubling delay, so one transient error does not post `error` and block the merge.
+ */
+export function fetchClient(token, { api = 'https://api.github.com', fetchImpl = fetch, retries = 3, retryDelayMs = 2_000, sleep = defaultSleep } = {}) {
+  async function req(method, path, body, attempt = 0) {
+    try {
+      return await once(method, path, body);
+    } catch (e) {
+      if (!e.retryable || attempt >= retries) throw e;
+      await sleep(retryDelayMs * 2 ** attempt);
+      return req(method, path, body, attempt + 1);
+    }
+  }
+  async function once(method, path, body) {
+    let res;
+    try {
+      res = await fetchImpl(api + path, {
+        method,
+        headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'participate-ai-ci-gate', authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) {
+      throw Object.assign(new Error(`GitHub ${method} ${path} -> ${e.message}`), { retryable: true });
+    }
     const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(`GitHub ${method} ${path} -> ${res.status} ${data?.message || ''}`.trim());
+    if (!res.ok) throw Object.assign(new Error(`GitHub ${method} ${path} -> ${res.status} ${data?.message || ''}`.trim()), { retryable: RETRY_STATUS(res.status) });
     return data;
   }
   return { get: (p) => req('GET', p), post: (p, b) => req('POST', p, b) };

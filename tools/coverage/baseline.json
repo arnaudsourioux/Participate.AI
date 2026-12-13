@@ -16,7 +16,7 @@
   },
   "tools/ci-gate": {
     "lines": 100,
-    "branches": 97.47,
-    "functions": 95.65
+    "branches": 97.77,
+    "functions": 96.29
   }
 }
