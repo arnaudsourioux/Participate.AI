@@ -141,6 +141,9 @@ export const META_FIELDS = ['Task', 'Contributor', 'Organization', 'Agent', 'Mod
 export const COMPUTE = ['api', 'subscription', 'local', 'rented']; // optional field
 const REQUIRED = ['Task', 'Contributor', 'Agent', 'Model', 'Effort', 'Effort-Source'];
 
+/** Without a closing keyword the merged PR leaves the task issue open and the task shows as open again. */
+export const closingError = (task) => `PR body must contain "Closes #${task}" (add the line \`Closes #${task}\` to the PR body)`;
+
 export function parseMetadata(body = '') {
   const fields = {};
   for (const line of body.split(/\r?\n/)) {
@@ -156,8 +159,9 @@ export function parseMetadata(body = '') {
   const task = fields.Task ? Number((fields.Task.match(/#?(\d+)/) || [])[1]) || null : null;
   if (fields.Task && !task) errors.push('Task must be an issue number like #12');
   const closes = [...body.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi)].map((m) => Number(m[1]));
-  if (task && !closes.includes(task)) errors.push(`PR body must contain "Closes #${task}"`);
-  return { fields, task, errors };
+  // Not a metadata error: checkPullRequest blocks on it in every mode (see closingError).
+  const closing = task && !closes.includes(task) ? closingError(task) : null;
+  return { fields, task, errors, closing };
 }
 
 // ---- evidence (format borrowed from Open Task Relay, MIT) ---------------------
@@ -201,6 +205,7 @@ export function taskPaths(issueBody = '') {
 export function checkPullRequest({ body, author, files, state, issueOpen, isTaskIssue, config, issueBody }) {
   const meta = parseMetadata(body);
   const errors = [...meta.errors];
+  if (meta.closing) errors.push(meta.closing);
   if (meta.task) {
     if (!isTaskIssue) errors.push(`#${meta.task} is not a task issue`);
     else if (!issueOpen) errors.push(`task #${meta.task} is closed`);
