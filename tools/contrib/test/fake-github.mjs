@@ -27,6 +27,10 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
   api.fetch = async (url, { method = 'GET', body } = {}) => {
     const u = new URL(url); const p = u.pathname.replace(`/repos/${repo}`, ''); const b = body ? JSON.parse(body) : null;
     let m;
+    if (method === 'GET' && p === '/search/issues') {
+      const author = (u.searchParams.get('q').match(/author:(\S+)/) || [])[1];
+      return json({ total_count: [...db.pulls.values()].filter((x) => x.merged_at && x.user.login === author).length, items: [] });
+    }
     if (method === 'GET' && p === '/user') return json({ login: api.actor?.login || 'anonymous' });
     if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description: 'demo', license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
     if (method === 'GET' && p === '/contents/.contrib-ai.yml') return db.config ? json({ content: Buffer.from(db.config).toString('base64') }) : json({ message: 'Not Found' }, 404);

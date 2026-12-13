@@ -9,7 +9,7 @@ export const LABEL_CLAIMED = 'contrib:claimed';
 export const DEFAULT_CONFIG = {
   category: 'open-source',
   lease: { minutes: 120, extend_minutes: 120, max_hours: 12, max_active: 3 },
-  review: { stale_days: 7 },
+  review: { stale_days: 7, peer_reviews: 0, review_minutes: 120, min_merged_prs: 1 },
   metadata: { mode: 'warn' }, // warn | block
   paths: { allow: ['**'], deny: ['.github/**', '.contrib-ai.yml'] },
   verifier: null,
@@ -30,6 +30,17 @@ export function parseCommand(body = '') {
   for (const raw of body.split(/\r?\n/)) {
     const line = raw.trim();
     let m;
+    // review commands first: "/claim-review" also matches /^\/claim\b/
+    if (/^\/claim-review\b/i.test(line)) {
+      const org = body.match(/^\s*Organization:\s*(.+?)\s*$/im);
+      return { cmd: 'claim-review', organization: org ? org[1].slice(0, 100) : null };
+    }
+    if (/^\/release-review\b/i.test(line)) return { cmd: 'release-review' };
+    if ((m = line.match(/^\/review\s+(accept|fix)\b\s*(.*)$/i))) {
+      const after = body.split(/\r?\n/).slice(body.split(/\r?\n/).indexOf(raw) + 1).join('\n');
+      return { cmd: 'review', verdict: m[1].toLowerCase(), evidence: `${m[2]}\n${after}`.trim().slice(0, 1000) };
+    }
+    if (/^\/review\b/i.test(line)) return { cmd: 'review', verdict: null, evidence: '' };
     if (/^\/claim\b/i.test(line)) return { cmd: 'claim' };
     if (/^\/heartbeat\b/i.test(line)) return { cmd: 'heartbeat' };
     if ((m = line.match(/^\/release\b\s*(\S+)?\s*(.*)$/i))) {
@@ -59,6 +70,11 @@ export function renderState(state) {
   else if (state.pr && l) status = `In review: PR #${state.pr} by @${l.user}.`;
   else if (l) status = `Reserved by @${l.user} until ${fmt(l.expiresAt)} (hard limit ${fmt(l.hardLimit)}). Extend with \`/heartbeat\`, give up with \`/release <reason>\`.`;
   else status = 'Open: comment `/claim` to reserve this task (type the whole command; GitHub\'s "/" menu does not list it).';
+  const reviews = currentReviews(state);
+  if (state.pr && reviews.length) {
+    const parts = reviews.map((r) => r.status === 'done' ? `@${r.user} ${r.verdict}` : `@${r.user} reviewing until ${fmt(r.expiresAt)}`);
+    status += `\nPeer reviews: ${parts.join(', ')}. Review with \`/claim-review\`, then \`/review accept|fix <evidence>\`.`;
+  }
   const hist = state.history.slice(-5).map((h) => `- ${fmt(h.at)} @${h.user} ${h.event}${h.reason ? ` (${h.reason})` : ''}`).join('\n');
   return `**Task status:** ${status}\n${hist ? `\n<details><summary>History</summary>\n\n${hist}\n</details>\n` : ''}\n<!-- ${STATE_MARKER} ${JSON.stringify(state)} -->`;
 }
@@ -106,9 +122,11 @@ export function applyCommand(input, command, { actor, now, config, activeCount =
   return { state, ok: false, message: 'unknown command' };
 }
 
-/** Expire leases without a PR. Returns { state, changed }. */
+/** Expire leases without a PR, and review slots past their time. Returns { state, changed }. */
 export function expire(input, now) {
-  if (!input.lease || input.pr || isActive(input.lease, now)) return { state: input, changed: false };
+  const reviewed = expireReviews(input, now);
+  if (reviewed.changed) input = reviewed.state;
+  if (!input.lease || input.pr || isActive(input.lease, now)) return { state: input, changed: reviewed.changed };
   const state = structuredClone(input);
   log(state, state.lease.user, 'expired', now, 'out_of_time');
   state.lease = null;
@@ -278,4 +296,60 @@ export function staleReview({ reviews = [], headSha, holder, holderComments = []
   if (age >= limit) return { action: 'release', reviewId: req.id, since };
   if (age >= limit - 864e5 && warned !== `${req.id}@${since}`) return { action: 'warn', reviewId: req.id, since };
   return { action: 'none', reviewId: req.id, since };
+}
+
+// ---- peer review (D18) -------------------------------------------------------
+
+/** Reviews of the currently linked PR (a new PR starts with none). */
+export const currentReviews = (state) => (state.pr && state.reviewsFor === state.pr ? state.reviews || [] : []);
+
+export function expireReviews(input, now) {
+  const reviews = currentReviews(input);
+  const late = reviews.filter((r) => r.status === 'reserved' && Date.parse(r.expiresAt) <= now.getTime());
+  if (!late.length) return { state: input, changed: false };
+  const state = structuredClone(input);
+  state.reviews = reviews.filter((r) => !late.includes(r));
+  for (const r of late) log(state, r.user, 'review slot expired', now);
+  return { state, changed: true };
+}
+
+/**
+ * Apply /claim-review, /review, /release-review. Facts fetched by the caller:
+ * prAuthor, prOrganization (PR metadata), mergedCount (actor's merged PRs in the repo, only needed for claim-review).
+ */
+export function applyReviewCommand(input, command, { actor, now, config, prAuthor, prOrganization = null, mergedCount = 0 }) {
+  const cfg = { peer_reviews: 0, review_minutes: 120, min_merged_prs: 1, ...(config.review || {}) };
+  if (!(cfg.peer_reviews > 0)) return { state: input, ok: false, message: 'peer review is not enabled for this project' };
+  if (!input.pr) return { state: input, ok: false, message: 'there is no pull request to review yet' };
+  let state = expireReviews(input, now).state;
+  state = structuredClone(state);
+  if (state.reviewsFor !== state.pr) { state.reviewsFor = state.pr; state.reviews = []; }
+  const mine = state.reviews.find((r) => r.user === actor);
+
+  if (command.cmd === 'claim-review') {
+    if (actor === prAuthor) return { state, ok: false, message: 'you cannot review your own pull request' };
+    if (command.organization && prOrganization && command.organization.toLowerCase() === prOrganization.toLowerCase()) return { state, ok: false, message: 'a reviewer cannot be from the author\'s organization' };
+    if (mine) return { state, ok: mine.status === 'reserved', message: mine.status === 'reserved' ? 'already yours' : 'you already reviewed this pull request; use /review to change your verdict' };
+    if (state.reviews.length >= cfg.peer_reviews) return { state, ok: false, message: `all ${cfg.peer_reviews} review slots are taken` };
+    if (mergedCount < cfg.min_merged_prs) return { state, ok: false, message: `reviewers need at least ${cfg.min_merged_prs} merged pull request(s) in this repository` };
+    state.reviews.push({ user: actor, status: 'reserved', expiresAt: addMin(now, cfg.review_minutes), at: now.toISOString(), ...(command.organization ? { organization: command.organization } : {}) });
+    log(state, actor, `claimed a review of PR #${state.pr}`, now);
+    return { state, ok: true, message: 'review slot reserved' };
+  }
+  if (command.cmd === 'review') {
+    if (!mine) return { state, ok: false, message: 'claim a review slot first with /claim-review' };
+    if (!command.verdict) return { state, ok: false, message: 'use /review accept <evidence> or /review fix <evidence>' };
+    if (!command.evidence) return { state, ok: false, message: 'evidence is required: what you checked and the command you ran' };
+    Object.assign(mine, { status: 'done', verdict: command.verdict, evidence: command.evidence, at: now.toISOString() });
+    delete mine.expiresAt;
+    log(state, actor, `review of PR #${state.pr}: ${command.verdict}`, now);
+    return { state, ok: true, message: `review recorded (${command.verdict})` };
+  }
+  if (command.cmd === 'release-review') {
+    if (!mine || mine.status !== 'reserved') return { state, ok: false, message: 'you do not hold a review slot' };
+    state.reviews = state.reviews.filter((r) => r !== mine);
+    log(state, actor, 'released a review slot', now);
+    return { state, ok: true, message: 'review slot released' };
+  }
+  return { state, ok: false, message: 'unknown command' };
 }

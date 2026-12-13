@@ -33,8 +33,8 @@ export function validateConfig(cfg) {
   if ('review' in cfg) {
     if (!isObj(cfg.review)) errors.push('review must be a mapping');
     else for (const [k, v] of Object.entries(cfg.review)) {
-      if (k !== 'stale_days') errors.push(`unknown key "review.${k}"`);
-      else if (typeof v !== 'number' || !(v > 0)) errors.push('review.stale_days must be a positive number');
+      if (!['stale_days', 'peer_reviews', 'review_minutes', 'min_merged_prs'].includes(k)) errors.push(`unknown key "review.${k}"`);
+      else if (['peer_reviews', 'min_merged_prs'].includes(k) ? !Number.isInteger(v) || v < 0 : typeof v !== 'number' || !(v > 0)) errors.push(`review.${k} must be a ${['peer_reviews', 'min_merged_prs'].includes(k) ? 'non-negative integer' : 'positive number'}`);
     }
   }
   if ('verifier' in cfg && cfg.verifier !== null && typeof cfg.verifier !== 'string') errors.push('verifier must be a string');

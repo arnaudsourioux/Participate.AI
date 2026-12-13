@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
+import { applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
 
 const config = mergeConfig({});
 const t0 = new Date('2026-12-14T10:00:00Z');
@@ -128,4 +128,50 @@ test('staleReview: warn 24 h before, then release; push, reply or approval stop 
   assert.equal(staleReview({ ...base, reviews: [rq, comment], now: now(9) }).action, 'release', 'a comment does not cancel the request');
   assert.equal(staleReview({ ...base, reviews: [], now: now(20) }).action, 'none', 'unreviewed never expires');
   assert.equal(staleReview({ ...base, reviews: [{ ...rq, user: { login: 'alice' } }], now: now(20) }).action, 'none', 'own review ignored');
+});
+
+test('parseCommand: review commands are not mistaken for /claim or /release', () => {
+  assert.deepEqual(parseCommand('/claim-review\nOrganization: Acme'), { cmd: 'claim-review', organization: 'Acme' });
+  assert.deepEqual(parseCommand('/claim-review'), { cmd: 'claim-review', organization: null });
+  assert.deepEqual(parseCommand('/release-review'), { cmd: 'release-review' });
+  assert.deepEqual(parseCommand('/review accept ran npm test: 34/34\nchecked the regex'), { cmd: 'review', verdict: 'accept', evidence: 'ran npm test: 34/34\nchecked the regex' });
+  assert.deepEqual(parseCommand('/review FIX'), { cmd: 'review', verdict: 'fix', evidence: '' });
+  assert.deepEqual(parseCommand('/review maybe'), { cmd: 'review', verdict: null, evidence: '' });
+  assert.equal(parseCommand('/claim').cmd, 'claim');
+});
+
+test('applyReviewCommand: slots, eligibility, verdicts, release and expiry', () => {
+  const now = new Date('2026-12-14T10:00:00Z');
+  const later = (min) => new Date(now.getTime() + min * 60000);
+  const config = mergeConfig({ review: { peer_reviews: 2 } });
+  const base = { ...emptyState(), lease: { user: 'alice' }, pr: 7 };
+  const ctx = (actor, extra = {}) => ({ actor, now, config, prAuthor: 'alice', prOrganization: 'Acme', mergedCount: 1, ...extra });
+  const run = (state, body, c) => applyReviewCommand(state, parseCommand(body), c);
+
+  assert.match(applyReviewCommand(base, { cmd: 'claim-review' }, { ...ctx('bob'), config: mergeConfig({}) }).message, /not enabled/);
+  assert.match(run({ ...base, pr: null }, '/claim-review', ctx('bob')).message, /no pull request/);
+  assert.match(run(base, '/claim-review', ctx('alice')).message, /own pull request/);
+  assert.match(run(base, '/claim-review\nOrganization: acme', ctx('bob')).message, /organization/);
+  assert.match(run(base, '/claim-review', ctx('bob', { mergedCount: 0 })).message, /at least 1 merged/);
+  assert.match(run(base, '/review accept ok', ctx('bob')).message, /claim a review slot first/);
+
+  let r = run(base, '/claim-review', ctx('bob')); assert.ok(r.ok);
+  assert.equal(run(r.state, '/claim-review', ctx('bob')).message, 'already yours');
+  r = run(r.state, '/claim-review', ctx('carol')); assert.ok(r.ok);
+  assert.match(run(r.state, '/claim-review', ctx('dave')).message, /all 2 review slots are taken/);
+  assert.match(run(r.state, '/review accept', ctx('bob')).message, /evidence is required/);
+  r = run(r.state, '/review accept npm test 34/34', ctx('bob')); assert.ok(r.ok);
+  r = run(r.state, '/review fix regex misses "1h30"', ctx('carol')); assert.ok(r.ok);
+  assert.match(run(r.state, '/claim-review', ctx('carol')).message, /already reviewed/);
+  r = run(r.state, '/review accept fixed in 2nd commit, npm test passes', ctx('carol')); assert.ok(r.ok);
+  assert.deepEqual(r.state.reviews.map((x) => [x.user, x.status, x.verdict]), [['bob', 'done', 'accept'], ['carol', 'done', 'accept']]);
+  assert.match(renderState(r.state), /Peer reviews: @bob accept, @carol accept/);
+
+  // release and expiry free the slot; a new PR starts with no reviews
+  let s = run(base, '/claim-review', ctx('bob')).state;
+  assert.match(run(s, '/release-review', ctx('carol')).message, /do not hold/);
+  assert.equal(run(s, '/release-review', ctx('bob')).state.reviews.length, 0);
+  assert.equal(expire(s, later(121)).state.reviews.length, 0);
+  assert.equal(expire(s, later(60)).state.reviews.length, 1);
+  assert.match(run({ ...s, pr: 8 }, '/review accept x', ctx('bob')).message, /claim a review slot first/);
 });

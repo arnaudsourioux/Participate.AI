@@ -165,3 +165,22 @@ test('sweep frees a task whose PR stalls after changes are requested', async () 
   assert.ok(fake.db.comments.some((c) => c.issue === 40 && /task #1 is freed/.test(c.body)));
   assert.ok(!fake.db.issues.get(1).labels.some((l) => l.name === 'contrib:claimed'));
 });
+
+test('peer review through issue comments: eligibility from merged PRs, verdicts in the state', async () => {
+  const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 1\npaths:\n  allow: ["src/**"]\n' });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  await checkPR(gh, repo, fake.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] }), { now: t0 });
+  fake.addPull(3, { login: 'bob', body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
+  fake.comment(1, 'newbie', '/claim-review');
+  fake.comment(1, 'bob', '/claim-review');
+  fake.comment(1, 'bob', '/review accept\nRan npm test: all pass. Read the diff.');
+  await reconcileIssue(gh, repo, 1, { now: at(5), log: quiet });
+  const st = state(fake, 1);
+  assert.deepEqual(st.reviews.map((r) => [r.user, r.verdict]), [['bob', 'accept']]);
+  assert.ok(fake.db.comments.some((c) => /@newbie refused: reviewers need at least 1 merged/.test(c.body)));
+  assert.match(fake.stateOf(1).body, /Peer reviews: @bob accept/);
+  assert.equal(st.lease.user, 'alice', 'the task lease is untouched');
+});
