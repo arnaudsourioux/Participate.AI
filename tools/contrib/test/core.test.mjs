@@ -80,6 +80,8 @@ test('PR verdict', () => {
   assert.equal(bad.ok, false);
   assert.match(bad.errors.join(), /Task must be an issue number/);
   assert.match(bad.errors.join(), /missing field Contributor/);
+  // a malformed Task line is not a maintainer PR: the contributor is told the task is missing
+  for (const body of ['Task:', '**Task:** #5', 'Task : #5']) assert.match(checkPullRequest({ ...base, body }).errors.join(), /missing field Task/, body);
 });
 
 test('evidence section (warning only)', () => {
