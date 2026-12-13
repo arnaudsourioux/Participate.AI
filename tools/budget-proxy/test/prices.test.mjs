@@ -34,9 +34,18 @@ test('tampered, unsigned, wrong key, expired, future tables are refused', () => 
   assert.match(load(signed(), { publicKey: crypto.generateKeyPairSync('ed25519').publicKey }).reason, /signature/);
   assert.match(load(signed('2026-11-01T00:00:00Z')).reason, /older than 30 days/);
   assert.equal(load(signed('2026-11-01T00:00:00Z'), { maxAgeDays: 60 }).ok, true);
+  for (const maxAgeDays of [NaN, 0, -1, 'abc']) assert.match(load(signed(), { maxAgeDays }).reason, /maximum price table age/, String(maxAgeDays));
   assert.match(load(signed('2027-01-01T00:00:00Z')).reason, /future/);
   assert.match(load(signed(undefined, { m: { input: -1, output: 1, cache_write: 1, cache_read: 1 } })).reason, /invalid prices/);
   assert.match(load(signed()).ok && load(signed(), { publicKey: undefined }).reason, /public key/);
+  assert.match(load(signed('not a date')).reason, /invalid issued_at/);
+  assert.match(load(signed(undefined, null)).reason, /no models/);
+  assert.match(load(signed(undefined, { m: { input: 1, output: 1, cache_write: 1 } })).reason, /invalid prices for model m/);
+  const lc = (long_context) => signed(undefined, { m: { input: 1, output: 1, cache_write: 1, cache_read: 1, long_context } });
+  assert.match(load(lc({ input: 2, output: 2, cache_write: 2, cache_read: 2, above_input_tokens: 0 })).reason, /invalid prices/);
+  assert.match(load(lc({ input: 2, output: 2, cache_write: 2, cache_read: 2 })).reason, /invalid prices/);
+  assert.equal(load(lc({ input: 2, output: 2, cache_write: 2, cache_read: 2, above_input_tokens: 200000 })).ok, true);
+  assert.match(load({ ...signed(), signature: 'AAAA' }).reason, /signature/, 'garbage signature');
   assert.equal(load('not json').ok, false);
   assert.equal(load(null).ok, false);
 });
@@ -68,9 +77,17 @@ test('worst case fails closed', () => {
     [table, body({ mcp_servers: [] }), /mcp_servers/],
     [table, body({ n: 2 }), /n > 1/],
     [table, body({ service_tier: 'auto' }), /service_tier/],
+    [table, 'null', /not an object/],
+    [table, '42', /not an object/],
+    [table, body({ max_tokens: 0 }), /max_tokens/],
+    [table, body({ container: 'c' }), /container/],
+    [table, body({ web_search_options: {} }), /web_search_options/],
   ];
   for (const [t, b, re] of cases) assert.match(worstCaseCost(t, b).reason, re, b);
   assert.equal(worstCaseCost(table, body({ tools: [{ name: 'f', input_schema: {} }, { type: 'custom', name: 'g' }] })).ok, true);
+  for (const ok of [{ n: 1 }, { service_tier: 'standard_only' }, { tools: [null, { type: 'function', function: {} }] }]) assert.equal(worstCaseCost(table, body(ok)).ok, true, JSON.stringify(ok));
+  // A Buffer body (what the proxy passes) gives the same result as the string.
+  assert.deepEqual(worstCaseCost(table, Buffer.from(body())), worstCaseCost(table, body()));
 });
 
 test('actual cost from Anthropic and OpenAI usage', () => {
@@ -82,6 +99,13 @@ test('actual cost from Anthropic and OpenAI usage', () => {
   assert.match(actualCost(table, 'test-small', undefined).reason, /no usage/);
   assert.match(actualCost(table, 'test-small', { foo: 1 }).reason, /unrecognised/);
   assert.match(actualCost(table, 'test-small', { input_tokens: 1, output_tokens: 1, server_tool_use: { web_search_requests: 1 } }).reason, /server tool/);
+  assert.equal(actualCost(table, 'test-small', { input_tokens: 1, output_tokens: 1, server_tool_use: { web_search_requests: 0 } }).ok, true, 'zero server tool use is free');
+  // Malformed counts are refused (the proxy then keeps the full reservation), never read as zero.
+  for (const usage of [{ input_tokens: -100, output_tokens: 5 }, { input_tokens: 10, output_tokens: 2.5 }, { input_tokens: '10', output_tokens: 5 }, { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: -1 }, { prompt_tokens: 'many', completion_tokens: 1 }, { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 1.5 } }]) {
+    assert.match(actualCost(table, 'test-small', usage).reason, /invalid token count/, JSON.stringify(usage));
+  }
+  assert.equal(actualCost(table, 'test-small', { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: null }).micros, 35, 'null means none');
+  assert.match(actualCost(table, 'hasOwnProperty', { input_tokens: 1 }).reason, /unknown model/);
 });
 
 // Invariant used by the proxy: for any usage the provider can bill (input tokens
@@ -114,4 +138,9 @@ test('sign-prices CLI: keygen then sign gives a loadable table', () => {
   const r = loadPriceTable(fs.readFileSync(out, 'utf8'), { publicKey: fs.readFileSync(path.join(dir, 'price-key.pub.pem'), 'utf8') });
   assert.equal(r.ok, true, r.reason);
   assert.equal((fs.statSync(path.join(dir, 'price-key.pem')).mode & 0o777).toString(8), '600');
+  // Without an output file the signed table goes to stdout; usage errors exit with code 2.
+  const stdout = execFileSync(process.execPath, [cli, path.join(here, 'fixtures/prices.json'), path.join(dir, 'price-key.pem')], { encoding: 'utf8' });
+  assert.equal(loadPriceTable(stdout, { publicKey: fs.readFileSync(path.join(dir, 'price-key.pub.pem'), 'utf8') }).ok, true);
+  assert.throws(() => execFileSync(process.execPath, [cli], { stdio: 'pipe' }), (e) => e.status === 2 && /usage: sign-prices/.test(e.stderr));
+  fs.rmSync(dir, { recursive: true });
 });

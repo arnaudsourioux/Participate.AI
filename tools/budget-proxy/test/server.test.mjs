@@ -9,10 +9,12 @@ import { startFakeUpstream } from './fake-upstream.mjs';
 
 const table = { models: { 'test-small': { input: 1, output: 5, cache_write: 1.25, cache_read: 0.1 } } };
 let up, proxy, base, ledger, logs;
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'proxy-'));
+const tmp = () => fs.mkdtempSync(path.join(root, 'l-'));
 
 async function startProxy(capUsd) {
   if (proxy) await new Promise((r) => { proxy.closeAllConnections(); proxy.close(r); });
-  ledger = openLedger({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'proxy-')), capUsd });
+  ledger = openLedger({ dir: tmp(), capUsd });
   logs = [];
   proxy = createProxy({ ledger, table, apiKey: 'sk-real-secret', upstream: up.url, log: (m) => logs.push(m) });
   await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
@@ -24,11 +26,16 @@ const call = (body, { path: p = '/v1/messages', method = 'POST', headers = {} } 
 });
 const msg = (o = {}) => ({ model: 'test-small', max_tokens: 100, messages: [{ role: 'user', content: 'hello' }], ...o });
 const micros = () => { const s = ledger.status(); return { spent: toMicros(s.spent_usd), reserved: toMicros(s.reserved_usd) }; };
-const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 10)); };
+/** Wait for a condition set by the proxy after the response is sent; fail clearly instead of asserting on stale values. */
+const until = async (f, what = 'condition') => {
+  for (let i = 0; i < 200; i++) { if (f()) return; await new Promise((r) => setTimeout(r, 10)); }
+  assert.fail(`timed out waiting for ${what}`);
+};
+const worstOf = (b) => Math.ceil(Buffer.byteLength(JSON.stringify(b)) * 1.25 + b.max_tokens * 5);
 
 before(async () => { up = await startFakeUpstream(); });
-after(async () => { await new Promise((r) => { proxy.closeAllConnections(); proxy.close(r); }); await up.close(); });
-beforeEach(async () => { Object.assign(up.state, { requests: [], mode: 'ok', usage: { input_tokens: 10, output_tokens: 5 }, delayMs: 0 }); await startProxy(1); });
+after(async () => { await new Promise((r) => { proxy.closeAllConnections(); proxy.close(r); }); await up.close(); fs.rmSync(root, { recursive: true, force: true }); });
+beforeEach(async () => { Object.assign(up.state, { requests: [], mode: 'ok', usage: { input_tokens: 10, output_tokens: 5 }, delayMs: 0, answerModel: null, upstreamClosed: false }); await startProxy(1); });
 
 test('allowed call is forwarded with the real key and settled at the actual cost', async () => {
   const r = await call(msg());
@@ -64,7 +71,7 @@ test('requests the price table cannot bound are refused before upstream', async 
 });
 
 test('20 concurrent calls never exceed the cap', async () => {
-  const worst = Math.ceil(Buffer.byteLength(JSON.stringify(msg())) * 1.25 + 100 * 5);
+  const worst = worstOf(msg());
   await startProxy((worst * 7 + 10) / 1e6); // room for 7 reservations at once
   up.state.delayMs = 50;
   const rs = await Promise.all(Array.from({ length: 20 }, () => call(msg())));
@@ -83,12 +90,12 @@ test('stream cut mid-way keeps the full reservation', async () => {
   const r = await call(msg({ stream: true }));
   await r.text().catch(() => {});
   await until(() => micros().reserved === 0);
-  const worst = Math.ceil(Buffer.byteLength(JSON.stringify(msg({ stream: true }))) * 1.25 + 100 * 5);
+  const worst = worstOf(msg({ stream: true }));
   assert.deepEqual(micros(), { spent: worst, reserved: 0 });
 });
 
 test('upstream error or missing usage keeps the full reservation', async () => {
-  const worst = Math.ceil(Buffer.byteLength(JSON.stringify(msg())) * 1.25 + 100 * 5);
+  const worst = worstOf(msg());
   up.state.mode = 'error';
   assert.equal((await call(msg())).status, 529);
   up.state.mode = 'no-usage';
@@ -113,4 +120,101 @@ test('GET /budget reports the ledger and never the key', async () => {
   assert.deepEqual(Object.keys(j).sort(), ['cap_usd', 'remaining_usd', 'reserved_usd', 'spent_usd', 'state']);
   assert.equal(j.spent_usd, 35 / 1e6);
   assert.ok(!JSON.stringify(logs).includes('sk-real-secret'));
+});
+
+test('only allow-listed headers reach upstream; the agent\'s key, cookies and query string do not', async () => {
+  await call(msg(), { path: '/v1/messages?beta=true&key=x', headers: { authorization: 'Bearer agent-token', cookie: 'a=b', 'x-forwarded-for': '1.2.3.4', 'anthropic-beta': 'tools-2024' } });
+  const { url, headers } = up.state.requests[0];
+  assert.equal(url, '/v1/messages');
+  assert.equal(headers['x-api-key'], 'sk-real-secret');
+  assert.equal(headers['anthropic-beta'], 'tools-2024');
+  for (const h of ['authorization', 'cookie', 'x-forwarded-for']) assert.equal(headers[h], undefined, h);
+});
+
+test('upstream unreachable: 502 and the full reservation is kept', async () => {
+  const deadUp = await startFakeUpstream();
+  await deadUp.close(); // nothing listens on that port any more
+  const l = openLedger({ dir: tmp(), capUsd: 1 });
+  const p = createProxy({ ledger: l, table, apiKey: 'k', upstream: `${deadUp.url}/`, log: () => {} });
+  await new Promise((r) => p.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${p.address().port}`;
+  try {
+    const r = await fetch(`${url}/v1/messages`, { method: 'POST', body: JSON.stringify(msg()) });
+    assert.equal(r.status, 502);
+    assert.equal((await r.json()).error.message, 'budget proxy: upstream unreachable');
+    assert.equal(toMicros(l.status().spent_usd), worstOf(msg()));
+    assert.equal((await fetch(`${url}/v1/messages/count_tokens`, { method: 'POST', body: '{}' })).status, 502);
+  } finally { await new Promise((r) => { p.closeAllConnections(); p.close(r); }); }
+});
+
+test('stream without message_stop, or unreadable JSON, keeps the full reservation', async () => {
+  for (const [mode, b] of [['no-stop', msg({ stream: true })], ['garbage', msg()]]) {
+    await startProxy(1);
+    up.state.mode = mode;
+    const r = await call(b);
+    assert.equal(r.status, 200, mode);
+    await r.text();
+    await until(() => micros().reserved === 0, `${mode} settlement`);
+    assert.equal(micros().spent, worstOf(b), mode);
+    assert.ok(logs.some((m) => /full reservation kept/.test(m)), mode);
+  }
+});
+
+test('client disconnects mid-stream: upstream call aborted, full reservation kept', async () => {
+  up.state.mode = 'hang';
+  const ac = new AbortController();
+  const r = await fetch(`${base}/v1/messages`, { method: 'POST', body: JSON.stringify(msg({ stream: true })), signal: ac.signal });
+  const reader = r.body.getReader();
+  await reader.read(); // message_start has arrived
+  ac.abort();
+  await until(() => micros().reserved === 0, 'settlement after disconnect');
+  assert.equal(micros().spent, worstOf(msg({ stream: true })));
+  assert.ok(logs.some((m) => /client closed/.test(m)));
+  await until(() => up.state.upstreamClosed, 'upstream connection closed');
+});
+
+test('a model alias in the answer does not change the price', async () => {
+  up.state.answerModel = 'test-small-20991231';
+  assert.equal((await call(msg())).status, 200);
+  await until(() => micros().reserved === 0);
+  assert.deepEqual(micros(), { spent: 35, reserved: 0 });
+  assert.ok(logs.some((m) => /upstream answered with model test-small-20991231/.test(m)));
+});
+
+test('actual cost above the reservation blocks every later call', async () => {
+  up.state.usage = { input_tokens: 10_000_000, output_tokens: 0 }; // more than the body can hold: provider misbehaving
+  assert.equal((await call(msg())).status, 200);
+  await until(() => ledger.status().state === 'breached', 'breach');
+  assert.ok(logs.some((m) => /ledger blocked/.test(m)));
+  const r = await call(msg());
+  assert.equal(r.status, 402);
+  assert.match((await r.json()).error.message, /operator review/);
+  assert.equal((await (await call(null, { path: '/budget', method: 'GET' })).json()).state, 'breached');
+  assert.equal(up.state.requests.length, 1);
+});
+
+test('request bodies: non-object JSON is refused, oversized bodies get 413', async () => {
+  for (const raw of ['null', '42', '"x"', '[]']) {
+    const r = await fetch(`${base}/v1/messages`, { method: 'POST', body: raw });
+    assert.equal(r.status, 400, raw);
+  }
+  const big = await fetch(`${base}/v1/messages`, { method: 'POST', body: Buffer.alloc(32 * 1024 * 1024 + 1, 32) }).catch((e) => e);
+  // The proxy answers 413 and drops the connection; depending on timing the client sees the status or a reset.
+  assert.ok(big.status === 413 || big instanceof Error, String(big.status || big));
+  assert.equal(up.state.requests.length, 0);
+  assert.deepEqual(micros(), { spent: 0, reserved: 0 });
+});
+
+test('internal errors answer 500 without details; a missing key refuses to start', async () => {
+  const broken = { reserve: () => { throw new Error('disk on fire'); } };
+  const seen = [];
+  const p = createProxy({ ledger: broken, table, apiKey: 'k', upstream: up.url, log: (m) => seen.push(m) });
+  await new Promise((r) => p.listen(0, '127.0.0.1', r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${p.address().port}/v1/messages`, { method: 'POST', body: JSON.stringify(msg()) });
+    assert.equal(r.status, 500);
+    assert.equal((await r.json()).error.message, 'budget proxy: internal error');
+    assert.deepEqual(seen, ['internal error: disk on fire']);
+  } finally { await new Promise((r) => { p.closeAllConnections(); p.close(r); }); }
+  assert.throws(() => createProxy({ ledger, table, apiKey: '' }), /no upstream API key/);
 });

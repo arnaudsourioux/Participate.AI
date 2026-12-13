@@ -37,6 +37,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) to contribute to this repository.
 ```sh
 npm ci --prefix tools/contrib
 npm test --prefix tools/contrib
+npm test --prefix tools/budget-proxy
+node tools/coverage/check.mjs      # all tests with coverage; fails if coverage drops
 ```
 
 ## Status

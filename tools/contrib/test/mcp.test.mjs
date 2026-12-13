@@ -3,9 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { fileURLToPath } from 'node:url';
 import { fakeGitHub } from './fake-github.mjs';
 import { client } from '../lib/github.mjs';
-import { reconcileIssue } from '../lib/ops.mjs';
+import { reconcileIssue, checkPR } from '../lib/ops.mjs';
+import { parseMetadata } from '../lib/core.mjs';
 import { createServer } from '../mcp/server.mjs';
 
 const repo = 'org/proj';
@@ -48,6 +51,8 @@ test('claim through MCP, second agent refused, release with reason', async () =>
   assert.equal(r2.data.ok, false); assert.match(r2.data.refusal, /reserved by @alice/);
 
   fake.actor = { login: 'alice', type: 'User' };
+  const hb = await alice.call('heartbeat_task', { number: 1 });
+  assert.deepEqual([hb.data.ok, hb.data.task.status], [true, 'reserved']);
   const block = (await alice.call('pr_block', { number: 1, agent: 'Claude Code', model: 'claude-opus-5-5' })).data;
   assert.match(block, /Task: #1\nContributor: @alice/);
   const rel = await alice.call('release_task', { number: 1, reason: 'blocked', note: 'needs #2' });
@@ -124,7 +129,6 @@ test('claim_review and submit_review post the commands as the user; list_tasks s
   fake.addIssue(1, { title: 'T1' });
   fake.comment(1, 'alice', '/claim');
   await reconcileIssue(gh, repo, 1, { log: () => {} });
-  const { checkPR } = await import('../lib/ops.mjs');
   await checkPR(gh, repo, fake.addPull(12, { login: 'alice', body: 'Closes #1\n\nTask: #1\nContributor: @alice\nAgent: a\nModel: m\nEffort: unknown\nEffort-Source: declared' }));
   fake.addPull(3, { login: 'bob', body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
   const { call } = await connect(fake);
@@ -138,4 +142,68 @@ test('claim_review and submit_review post the commands as the user; list_tasks s
   fake.actor = { login: 'alice', type: 'User' };
   const own = await call('claim_review', { number: 1 });
   assert.equal(own.data.ok, false); assert.match(own.data.refusal, /own pull request/);
+});
+
+test('stdio: the real server process starts, reads its environment and answers', async () => {
+  const fake = fakeGitHub({ repo });
+  fake.addIssue(1, { title: 'T1' });
+  const srv = await fake.serve();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GITHUB_|CONTRIB_)/.test(k)));
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL('../mcp/server.mjs', import.meta.url))],
+    env: { ...env, GITHUB_TOKEN: 'contributor-token', GITHUB_API_URL: srv.url, CONTRIB_REPOS: repo }, stderr: 'pipe',
+  });
+  const c = new Client({ name: 'test', version: '0' });
+  try {
+    await c.connect(transport);
+    const r = await c.callTool({ name: 'list_tasks', arguments: {} });
+    assert.deepEqual(JSON.parse(r.content[0].text).map((t) => t.title), ['T1']);
+    assert.ok(fake.requests.length && fake.requests.every((q) => q.authorization === 'Bearer contributor-token'));
+  } finally {
+    await c.close();
+    await srv.close();
+  }
+});
+
+test('errors: missing repo, unknown task; summary of an expired lease', async () => {
+  const fake = fakeGitHub({ repo });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  const server = createServer({ gh, defaults: [], sleep: async () => {} });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const c = new Client({ name: 'test', version: '0' });
+  await Promise.all([server.connect(a), c.connect(b)]);
+  for (const [name, args] of [['list_tasks', {}], ['my_tasks', {}], ['get_task', { number: 1 }]]) {
+    const r = await c.callTool({ name, arguments: args });
+    assert.equal(r.isError, true, name); assert.match(r.content[0].text, /repo is required/);
+  }
+  // A lease past its expiry that no workflow has cleared yet is reported as open.
+  fake.addIssue(1, { labels: ['task', 'contrib:claimed'] });
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: new Date(Date.now() - 3 * 3600e3), log: () => {} });
+  fake.actor = { login: 'alice', type: 'User' };
+  const t = JSON.parse((await c.callTool({ name: 'get_task', arguments: { repo, number: 1 } })).content[0].text);
+  assert.deepEqual(t.reservation, { status: 'open', note: 'previous lease expired' });
+  assert.deepEqual(JSON.parse((await c.callTool({ name: 'my_tasks', arguments: { repo } })).content[0].text), [], 'an expired lease is not mine any more');
+  const all = JSON.parse((await c.callTool({ name: 'list_tasks', arguments: { repo, include_reserved: true } })).content[0].text);
+  assert.deepEqual(all.map((x) => [x.number, x.reserved]), [[1, true]]);
+});
+
+test('pr_block includes optional Organization and Compute; get_review verdicts', async () => {
+  const fake = fakeGitHub({ repo });
+  fake.actor = { login: 'alice', type: 'User' };
+  const { call } = await connect(fake, { runWorkflow: false });
+  const block = (await call('pr_block', { number: 4, agent: 'A', model: 'M', organization: 'Acme', compute: 'local' })).data;
+  assert.match(block, /Organization: Acme\nAgent: A\nModel: M\nCompute: local\nEffort: unknown\nEffort-Source: declared$/);
+  // The block it returns passes the platform's own metadata check.
+  assert.deepEqual(parseMetadata(block).errors, []);
+
+  const u = (login) => ({ login, type: 'User' });
+  fake.addPull(5, { login: 'alice', body: 'x', merged_at: '2026-12-13T00:00:00Z', state: 'closed' });
+  fake.addPull(6, { login: 'alice', body: 'x' });
+  fake.db.reviews.set(5, [{ user: u('maint'), state: 'APPROVED', submitted_at: '2026-12-13T10:00:00Z' }]);
+  fake.db.reviews.set(6, [{ user: u('maint'), state: 'COMMENTED', submitted_at: '2026-12-13T10:00:00Z', body: 'hm' }, { user: u('x'), state: 'PENDING', submitted_at: '2026-12-13T10:01:00Z' }]);
+  const merged = (await call('get_review', { number: 5 })).data;
+  assert.deepEqual([merged.state, merged.verdict], ['merged', 'approved']);
+  assert.equal((await call('get_review', { number: 6 })).data.verdict, 'commented', 'pending reviews are not counted');
+  assert.equal((await call('get_review', { number: 7 })).isError, true, 'unknown PR');
 });

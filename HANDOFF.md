@@ -28,18 +28,18 @@ Review everything (plan, brief, code), fix or flag, then start the next steps ("
 | `.github/workflows/contrib-commands.yml` | `issue_comment` → process commands on the issue |
 | `.github/workflows/contrib-sweep.yml` | Every 15 min: missed commands, expiries, re-check open PRs |
 | `.github/workflows/contrib-pr.yml` | `pull_request_target`: `contrib-ai/task` status, feedback comment, PR→task link; on close: release or done |
-| `.github/workflows/verify.yml` | Repository verifier (tests of `tools/contrib`) |
+| `.github/workflows/verify.yml` | Repository verifier: tests of every package with the coverage ratchet (`tools/coverage/`) |
 | `.github/workflows/registry.yml` | Builds `registry.json` + catalogue, deploys to Pages |
 | `tools/contrib/lib/core.mjs` | Pure logic: commands, lease, state, metadata, evidence check, globs, PR verdict, registry |
 | `tools/contrib/lib/github.mjs`, `ops.mjs` | Dependency-free REST client; idempotent operations |
 | `tools/contrib/bin/contrib.mjs` | CLI: `issue <n>`, `sweep`, `pr`, `registry <dir> [repos.json]` |
 | `tools/contrib/mcp/server.mjs` | stdio MCP server with the contributor's GitHub token: `list_tasks`, `get_task`, `claim_task`, `heartbeat_task`, `release_task`, `pr_block` |
-| `tools/contrib/test/*` | 16 tests: unit, full flow on an in-memory GitHub, MCP in memory |
+| `tools/contrib/test/*` | 77 tests: unit, full flow on an in-memory GitHub, MCP in memory and over stdio, CLI processes against the fake served over HTTP |
 
 Mechanics: task state = hidden JSON in one bot comment (`<!-- contrib-ai:state … -->`), `last` = id of the last processed comment (idempotent). All state-changing workflows share concurrency group `contrib-ai-state`. Default lease: 120 min, +120 min per heartbeat, 12 h max, 3 active tasks per account (plan's 5 min / 20 min / 6 h / 5 from pequalnp not used because a heartbeat is a comment here). A valid PR from the holder freezes expiry until the PR is closed. Release reasons: `task_wrong`, `missing_info`, `blocked`, `out_of_time`, `other`. Missing evidence sections = warning only, never blocking.
 
 ## Verified
-- `npm test --prefix tools/contrib`: 16/16 (Node 22.23.5; yaml 2, @modelcontextprotocol/sdk 1.32.2, zod 3).
+- `npm test --prefix tools/contrib`: 77/77, `npm test --prefix tools/budget-proxy`: 41/41 (Node 22.23.5; yaml 2, @modelcontextprotocol/sdk 1.32.2, zod 3). Coverage 2026-12-13: 100% of lines in both packages, branches 97.7% (contrib) and 96.5% (budget proxy).
 - Real stdio MCP server started: 6 tools listed.
 - `claude mcp add --env … --transport stdio <name> -- <cmd>`: official doc code.claude.com/docs/en/mcp.
 - Codex MCP keys `command`, `args`, `env_vars`, `env` in `~/.codex/config.toml`: learn.chatgpt.com/docs/extend/mcp (not executed).

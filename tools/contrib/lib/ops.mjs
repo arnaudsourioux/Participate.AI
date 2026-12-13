@@ -1,6 +1,6 @@
 // Operations that combine core logic with GitHub calls. Used by the CLI and the workflows.
 import { parse as parseYaml } from 'yaml';
-import { reviewStatus, reviewEntries, currentReviews, staleReview, applyReviewCommand, applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize, decodeState } from './core.mjs';
+import { reviewStatus, reviewEntries, currentReviews, staleReview, applyReviewCommand, applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize } from './core.mjs';
 import { loadState, saveState, setClaimedLabel, isBot, isPlatform, openTasks, readConfig } from './github.mjs';
 
 const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -236,9 +236,3 @@ export async function buildRegistry(gh, repos, { now = new Date(), previous = nu
   }
   return { generated_at: now.toISOString(), projects, contributions: entries };
 }
-
-export async function taskStateOf(gh, repo, number) {
-  const { state } = await loadState(gh, repo, number);
-  return state;
-}
-export { decodeState };

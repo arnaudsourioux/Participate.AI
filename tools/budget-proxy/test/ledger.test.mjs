@@ -1,11 +1,13 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openLedger, toMicros } from '../lib/ledger.mjs';
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-'));
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+const tmp = () => fs.mkdtempSync(path.join(root, 'l-'));
 const journal = (dir) => path.join(dir, 'journal.jsonl');
 
 test('toMicros rounds up and rejects bad amounts', () => {
@@ -121,4 +123,56 @@ test('property: spend never exceeds the cap under random interleavings and resta
     assert.ok(final.spent_usd <= capUsd, `run ${run}: ${final.spent_usd} > ${capUsd}`);
     fs.rmSync(dir, { recursive: true });
   }
+});
+
+test('invalid amounts are refused without touching the ledger', () => {
+  const dir = tmp();
+  const l = openLedger({ dir, capUsd: 1 });
+  for (const bad of [-0.1, NaN, Infinity, '0.1', undefined]) assert.equal(l.reserve(`r${String(bad)}`, bad).ok, false, String(bad));
+  assert.equal(l.reserve('', 0.1).ok, false, 'empty id');
+  assert.equal(l.reserve(7, 0.1).ok, false, 'non-string id');
+  assert.equal(l.reserve('a', 0.1).ok, true);
+  assert.match(l.settle('a', -1).reason, /invalid amount/);
+  assert.equal(l.status().reserved_usd, 0.1, 'still open after a refused settle');
+  assert.equal(l.settle('a', 0).ok, true);
+  assert.equal(fs.readFileSync(journal(dir), 'utf8').trim().split('\n').length, 3, 'cap, reserve, settle: refusals write nothing');
+});
+
+test('settle fails closed when the journal cannot be written, and the reservation stays counted', () => {
+  const l = openLedger({ dir: tmp(), capUsd: 1 });
+  l.reserve('a', 0.3);
+  l.close();
+  assert.equal(l.settle('a', 0.1).ok, false);
+  assert.equal(l.status().state, 'failed');
+  assert.equal(l.status().reserved_usd, 0.3);
+  assert.equal(l.settle('a', 0.1).ok, false, 'failed ledger refuses settlement too');
+  l.close(); // closing twice is harmless
+});
+
+test('fails closed when the journal directory cannot be created; ack without a breach is invalid', () => {
+  const file = path.join(tmp(), 'not-a-dir');
+  fs.writeFileSync(file, '');
+  const l = openLedger({ dir: file, capUsd: 1 });
+  assert.equal(l.status().state, 'failed');
+  assert.match(l.status().reason, /journal unreadable/);
+  assert.equal(l.reserve('a', 0.1).ok, false);
+  const dir = tmp();
+  fs.writeFileSync(journal(dir), '{"t":"cap","cap":1000000}\n{"t":"ack"}\n');
+  assert.match(openLedger({ dir, capUsd: 1 }).status().reason, /invalid journal line 2/);
+  // reasons are reported only for a failed ledger
+  assert.equal(openLedger({ dir: tmp(), capUsd: 1 }).status().reason, undefined);
+});
+
+test('a duplicate reservation id in the journal is refused on replay', () => {
+  const dir = tmp();
+  fs.writeFileSync(journal(dir), '{"t":"cap","cap":1000000}\n{"t":"reserve","id":"a","amt":1}\n{"t":"settle","id":"a","amt":1}\n{"t":"reserve","id":"a","amt":1}\n');
+  assert.match(openLedger({ dir, capUsd: 1 }).status().reason, /invalid journal line 4/);
+});
+
+test('an empty journal file is initialised like a new one', () => {
+  const dir = tmp();
+  fs.writeFileSync(journal(dir), '');
+  const l = openLedger({ dir, capUsd: 1 });
+  assert.equal(l.status().state, 'ok');
+  assert.equal(fs.readFileSync(journal(dir), 'utf8'), '{"t":"cap","cap":1000000}\n');
 });

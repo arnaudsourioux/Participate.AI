@@ -29,7 +29,8 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=unused claude
 - The proxy holds the real key; the agent only gets a placeholder. Requests are forwarded with the real key, which is never logged or returned.
 - Only `POST /v1/messages` (streaming or not) and `POST /v1/messages/count_tokens` are forwarded; other routes get 403. `GET /budget` returns cap, spent, reserved, remaining and state.
 - A request is refused with 400 when its worst case cannot be bounded (unknown model, missing `max_tokens`, server tools such as web search), and with 402 when its worst case does not fit in the remaining budget.
-- After the response, the reservation is replaced by the cost computed from `usage`. Upstream errors, missing usage, cut streams and client disconnects keep the full reservation as spent.
+- After the response, the reservation is replaced by the cost computed from `usage`. Upstream errors, missing or malformed usage, cut streams and client disconnects keep the full reservation as spent.
+- `BUDGET_PORT=0` picks a free port (the bound port is printed). SIGINT or SIGTERM stops accepting requests, lets running ones settle, then closes the journal.
 - **The agent's container must not reach the provider directly** (network policy allowing only the proxy). Otherwise the agent can bypass the cap with its own key.
 
 Not yet covered: OpenAI-compatible routes (OpenCode, Codex), per-machine budget shares, provider-side second cap.

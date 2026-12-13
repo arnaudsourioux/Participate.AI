@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reviewStatus, applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
+import { summarize, reviewEntries, globToRegExp, reviewStatus, applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
 
 const config = mergeConfig({});
 const t0 = new Date('2026-12-14T10:00:00Z');
@@ -128,6 +128,11 @@ test('staleReview: warn 24 h before, then release; push, reply or approval stop 
   assert.equal(staleReview({ ...base, reviews: [rq, comment], now: now(9) }).action, 'release', 'a comment does not cancel the request');
   assert.equal(staleReview({ ...base, reviews: [], now: now(20) }).action, 'none', 'unreviewed never expires');
   assert.equal(staleReview({ ...base, reviews: [{ ...rq, user: { login: 'alice' } }], now: now(20) }).action, 'none', 'own review ignored');
+  // Two reviewers requesting changes: the most recent request sets the clock.
+  const rq2 = { id: 4, user: { login: 'peer' }, state: 'CHANGES_REQUESTED', submitted_at: day(3), commit_id: 'a' };
+  const two = staleReview({ ...base, reviews: [rq2, rq], now: now(9) });
+  assert.deepEqual([two.action, two.reviewId], ['warn', 4]);
+  assert.equal(staleReview({ ...base, reviews: [rq, { ...rq, id: 5, state: 'PENDING', submitted_at: day(3) }], now: now(8) }).action, 'release', 'pending reviews ignored');
 });
 
 test('parseCommand: review commands are not mistaken for /claim or /release', () => {
@@ -151,6 +156,7 @@ test('applyReviewCommand: slots, eligibility, verdicts, release and expiry', () 
   assert.match(applyReviewCommand(base, { cmd: 'claim-review' }, { ...ctx('bob'), config: mergeConfig({}) }).message, /not enabled/);
   assert.match(run({ ...base, pr: null }, '/claim-review', ctx('bob')).message, /no pull request/);
   assert.match(run(base, '/claim-review', ctx('alice')).message, /own pull request/);
+  assert.match(run(base, '/claim-review', ctx('alice', { prAuthor: null, mergedCount: 5 })).message, /could not read the pull request/, 'unknown author: refused, not assumed someone else');
   assert.match(run(base, '/claim-review\nOrganization: acme', ctx('bob')).message, /organization/);
   assert.match(run(base, '/claim-review', ctx('bob', { mergedCount: 0 })).message, /at least 1 merged/);
   assert.match(run(base, '/review accept ok', ctx('bob')).message, /claim a review slot first/);
@@ -183,4 +189,147 @@ test('reviewStatus: pending, failure on any fix, success when enough accepts', (
   assert.match(reviewStatus([d('a', 'accept'), d('b', 'fix')], 2).description, /@b/);
   assert.equal(reviewStatus([d('a', 'accept'), d('b', 'fix')], 2).state, 'failure');
   assert.equal(reviewStatus([d('a', 'accept'), d('b', 'accept')], 2).state, 'success');
+});
+
+test('commands: case, CRLF, defaults and truncation', () => {
+  assert.deepEqual(parseCommand('/CLAIM'), { cmd: 'claim' });
+  assert.deepEqual(parseCommand('thanks\r\n/release'), { cmd: 'release', reason: 'other', note: '' });
+  assert.equal(parseCommand(`/release other ${'x'.repeat(600)}`).note.length, 500);
+  assert.equal(parseCommand('/claim-review\nOrganization: ' + 'o'.repeat(200)).organization.length, 100);
+  assert.equal(parseCommand(''), null);
+  assert.equal(parseCommand(), null);
+});
+
+test('applyCommand: refusals, idempotent claim, in-review heartbeat, unknown command', () => {
+  assert.match(applyCommand(emptyState(), { cmd: 'release', reason: 'other' }, ctx('alice')).message, /not reserved/);
+  assert.match(applyCommand(emptyState(), { cmd: 'heartbeat' }, ctx('alice')).message, /do not hold/);
+  assert.equal(applyCommand(emptyState(), { cmd: 'claim' }, ctx('bob', t0, { activeCount: 2 })).ok, true, 'below max_active');
+  const s = applyCommand(emptyState(), { cmd: 'claim' }, ctx('alice')).state;
+  const again = applyCommand(s, { cmd: 'claim' }, ctx('alice', at(5)));
+  assert.deepEqual([again.ok, again.message, again.state.lease], [true, 'already yours', s.lease]);
+  const review = applyCommand({ ...s, pr: 7 }, { cmd: 'heartbeat' }, ctx('alice', at(5000)));
+  assert.deepEqual([review.ok, review.message], [true, 'in review, no expiry']);
+  assert.equal(applyCommand(s, { cmd: 'dance' }, ctx('alice')).ok, false);
+  // a claim after expiry records the expiry of the previous holder first
+  const taken = applyCommand(s, { cmd: 'claim' }, ctx('bob', at(121))).state;
+  assert.deepEqual(taken.history.slice(-2).map((h) => [h.user, h.event]), [['alice', 'expired'], ['bob', 'claimed']]);
+  // the input state is never mutated
+  assert.equal(s.lease.user, 'alice'); assert.equal(s.history.length, 1);
+});
+
+test('history keeps the last 20 events', () => {
+  let s = applyCommand(emptyState(), { cmd: 'claim' }, ctx('alice')).state;
+  for (let i = 1; i <= 30; i++) s = applyCommand(s, { cmd: 'heartbeat' }, ctx('alice', at(i))).state;
+  assert.equal(s.history.length, 20);
+  assert.equal(s.history.at(-1).at, at(30).toISOString());
+});
+
+test('decodeState: missing marker or malformed JSON gives null; renderState statuses', () => {
+  assert.equal(decodeState('no state here'), null);
+  assert.equal(decodeState('<!-- contrib-ai:state {"v":1,} -->'), null);
+  assert.equal(decodeState(), null);
+  assert.deepEqual(decodeState('<!-- contrib-ai:state {"pr":3} -->'), { ...emptyState(), pr: 3 }, 'defaults fill missing keys');
+  const lease = { user: 'alice', expiresAt: at(120).toISOString(), hardLimit: at(720).toISOString() };
+  assert.match(renderState(emptyState()), /Open: comment `\/claim`/);
+  assert.match(renderState({ ...emptyState(), lease }), /Reserved by @alice until 2026-12-14 12:00 UTC \(hard limit 2026-12-14 22:00 UTC\)/);
+  assert.match(renderState({ ...emptyState(), lease, pr: 9 }), /In review: PR #9 by @alice/);
+  assert.match(renderState({ ...emptyState(), closed: true }), /\*\*Task status:\*\* Closed\./);
+  const reserving = { ...emptyState(), lease, pr: 9, reviewsFor: 9, reviews: [{ user: 'bob', status: 'reserved', expiresAt: at(60).toISOString() }] };
+  assert.match(renderState(reserving), /Peer reviews: @bob reviewing until 2026-12-14 11:00 UTC/);
+  assert.doesNotMatch(renderState({ ...reserving, reviewsFor: 8 }), /Peer reviews/, 'reviews of an older PR are not shown');
+  // Free text from users (review evidence, organization) cannot end the hidden block early:
+  // a decode failure would reset the task to an empty state and replay every command.
+  for (const evil of ['a --> <b>', 'ok"} --> hi', '"} -->', '<!-- contrib-ai:state {"lease":null} -->']) {
+    const tricky = { ...emptyState(), lease: { user: 'alice' }, pr: 3, reviewsFor: 3, reviews: [{ user: 'bob', status: 'done', verdict: 'accept', evidence: evil, organization: evil }] };
+    const text = renderState(tricky);
+    assert.deepEqual(decodeState(text), tricky, evil);
+    assert.equal(text.match(/-->/g).length, 1, 'only the closing marker');
+  }
+});
+
+test('metadata: bad task number, case-insensitive keys, first value wins, closing keywords', () => {
+  assert.match(parseMetadata('Task: soon\n').errors.join(), /issue number/);
+  const m = parseMetadata('task: #4\nTASK: #5\nFixes #4\ncontributor: @a\nagent: x\nmodel: y\neffort: unknown\neffort-source: Measured');
+  assert.deepEqual([m.task, m.errors], [4, []]);
+  for (const kw of ['Close', 'closed', 'fix', 'Fixed', 'resolves', 'Resolved']) assert.equal(parseMetadata(body().replace('Closes #3', `${kw} #3`)).errors.length, 0, kw);
+  assert.match(parseMetadata(body().replace('Closes #3', 'Closes #33')).errors.join(), /Closes #3/);
+  assert.deepEqual(parseMetadata('').errors, ['missing field Task', 'missing field Contributor', 'missing field Agent', 'missing field Model', 'missing field Effort', 'missing field Effort-Source']);
+});
+
+test('globs: ?, *, ** and escaping', () => {
+  assert.ok(globToRegExp('src/?.js').test('src/a.js'));
+  assert.ok(!globToRegExp('src/?.js').test('src/ab.js'));
+  assert.ok(!globToRegExp('src/*.js').test('src/a/b.js'));
+  assert.ok(globToRegExp('src/**/*.js').test('src/b.js'));
+  assert.ok(globToRegExp('src/**/*.js').test('src/a/b/c.js'));
+  assert.ok(globToRegExp('docs/**').test('docs/a/b.md'));
+  assert.ok(!globToRegExp('a.b').test('axb'), 'dot is literal');
+  assert.ok(!globToRegExp('docs/').test('docs/a.md'), 'a bare directory matches nothing (write dir/**)');
+  assert.deepEqual(checkScope(['x.md']), [], 'default allow is everything');
+  assert.equal(taskPaths('### Allowed paths\n\n_No response_\n'), null, 'empty issue-form answer');
+  assert.equal(taskPaths('### Spec\nx'), null);
+});
+
+test('PR verdict: closed task, non-task issue, unreserved task, wrong Contributor', () => {
+  const state = applyCommand(emptyState(), { cmd: 'claim' }, ctx('alice')).state;
+  const base = { body: body(), author: 'alice', files: ['src/a.js'], state, issueOpen: true, isTaskIssue: true, config, issueBody: '' };
+  const errs = (o) => checkPullRequest({ ...base, ...o }).errors.join('; ');
+  assert.match(errs({ issueOpen: false }), /task #3 is closed/);
+  assert.match(errs({ isTaskIssue: false }), /#3 is not a task issue/);
+  assert.match(errs({ state: emptyState() }), /not reserved; comment \/claim/);
+  assert.match(errs({ state: null }), /not reserved/);
+  assert.match(errs({ body: body().replace('@alice', '@bob') }), /Contributor must be @alice/);
+  assert.equal(checkPullRequest({ ...base, issueBody: '### Allowed paths\ndocs/**\n' }).blocking, true, 'task paths replace the config paths');
+  assert.equal(checkPullRequest({ ...base, files: ['src/a.js', '.contrib-ai.yml'] }).blocking, true, 'deny wins over allow');
+  // metadata errors alone block only in block mode
+  const noEffort = { ...base, body: body().replace(/Effort: .*\n/, '') };
+  assert.deepEqual([checkPullRequest(noEffort).ok, checkPullRequest(noEffort).blocking], [false, false]);
+  assert.equal(checkPullRequest({ ...noEffort, config: mergeConfig({ metadata: { mode: 'block' } }) }).blocking, true);
+});
+
+test('mergeConfig: sections merge one level deep, scalars and lists replace', () => {
+  assert.deepEqual(mergeConfig(null), mergeConfig({}));
+  const c = mergeConfig({ lease: { minutes: 30 }, paths: { allow: ['src/**'] }, auto_merge: true, extra: 1 });
+  assert.equal(c.lease.minutes, 30); assert.equal(c.lease.max_active, 3);
+  assert.deepEqual(c.paths, { allow: ['src/**'], deny: ['.github/**', '.contrib-ai.yml'] });
+  assert.equal(c.auto_merge, true);
+  c.lease.minutes = 1;
+  assert.equal(mergeConfig({}).lease.minutes, 120, 'defaults are not shared');
+});
+
+test('summarize: 30-day window, organizations, reviews, empty repo ratio', () => {
+  const now = new Date('2026-12-31T00:00:00Z');
+  const e = (o) => ({ repo: 'o/r', merged_at: '2026-12-20T00:00:00Z', via_platform: true, organization: null, ...o });
+  const [s] = summarize([
+    e({ author: 'a', organization: 'Acme' }), e({ author: 'b', merged_at: '2026-10-01T00:00:00Z', organization: 'Beta' }),
+    e({ author: 'c', via_platform: false }), e({ author: 'd', kind: 'review', organization: 'Acme' }), e({ author: 'f', kind: 'review', merged_at: '2026-01-01T00:00:00Z' }),
+  ], now);
+  assert.deepEqual(s, { repo: 'o/r', merged: 3, via_platform: 2, reviews: 2, via_platform_ratio: 0.667, contributors: 4, contributors_30d: 2, organizations: ['Acme', 'Beta'], first_contribution: '2026-10-01T00:00:00Z' });
+  assert.deepEqual(summarize([e({ author: 'r', kind: 'review' })], now)[0].via_platform_ratio, 0);
+});
+
+test('peer review: verdict required, release of a done review refused, no config section, unknown command', () => {
+  const now = t0;
+  const cfg = mergeConfig({ review: { peer_reviews: 1 } });
+  const base = { ...emptyState(), lease: { user: 'alice' }, pr: 7 };
+  const c = (actor, extra = {}) => ({ actor, now, config: cfg, prAuthor: 'alice', mergedCount: 1, ...extra });
+  let s = applyReviewCommand(base, { cmd: 'claim-review', organization: 'Beta' }, c('bob')).state;
+  assert.equal(s.reviews[0].organization, 'Beta', 'organization recorded for the registry');
+  assert.match(applyReviewCommand(s, { cmd: 'review', verdict: null, evidence: '' }, c('bob')).message, /use \/review accept/);
+  assert.equal(applyReviewCommand(s, { cmd: 'bogus' }, c('bob')).ok, false);
+  s = applyReviewCommand(s, { cmd: 'review', verdict: 'accept', evidence: 'ran the tests' }, c('bob')).state;
+  assert.equal(s.reviews[0].expiresAt, undefined, 'a done review never expires');
+  assert.equal(expire(s, at(100000)).state.reviews.length, 1);
+  assert.match(applyReviewCommand(s, { cmd: 'release-review' }, c('bob')).message, /do not hold/);
+  assert.match(applyReviewCommand(base, { cmd: 'claim-review' }, c('bob', { config: { lease: config.lease } })).message, /not enabled/);
+  assert.equal(applyReviewCommand(base, { cmd: 'claim-review', organization: 'Beta' }, c('bob', { prOrganization: null })).ok, true, 'unknown author organization does not block');
+});
+
+test('reviewEntries: only done reviews of the merged PR', () => {
+  const pr = { number: 7, merged_at: '2026-12-14T00:00:00Z' };
+  const state = { reviewsFor: 7, reviews: [{ user: 'b', status: 'done', verdict: 'accept', at: 'x' }, { user: 'c', status: 'reserved' }] };
+  assert.deepEqual(reviewEntries('o/r', pr, 1, state).map((r) => [r.author, r.kind, r.verdict, r.organization]), [['b', 'review', 'accept', null]]);
+  assert.deepEqual(reviewEntries('o/r', pr, 1, { ...state, reviewsFor: 6 }), []);
+  assert.deepEqual(reviewEntries('o/r', pr, 1, null), []);
+  assert.deepEqual(reviewEntries('o/r', pr, 1, { reviewsFor: 7 }), []);
 });
