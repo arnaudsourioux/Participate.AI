@@ -39,7 +39,7 @@ const prBody = (task, who) => `Closes #${task}\n\nTask: #${task}\nContributor: @
 
 test('usage errors exit with code 2', async () => {
   const none = await run([], { GITHUB_REPOSITORY: '' });
-  assert.equal(none.code, 2); assert.match(none.stderr, /usage: contrib issue/);
+  assert.equal(none.code, 2); assert.match(none.stderr, /usage: contrib <command>/);
   const noRepo = await run(['sweep'], { GITHUB_REPOSITORY: '' });
   assert.equal(noRepo.code, 2); assert.match(noRepo.stderr, /set GITHUB_REPOSITORY/);
   assert.equal((await run(['bogus'])).code, 2);

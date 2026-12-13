@@ -43,7 +43,7 @@ It writes:
 | `.github/pull_request_template.md` | the PR metadata block |
 | `AGENT.md` | instructions for contributors' agents (MCP setup points to the platform) |
 
-`init` is idempotent: files that already match are left alone, and a file that differs is listed and not overwritten unless you pass `--force`. `--ref` pins another release (`vX.Y.Z` or a full commit SHA; branch names are refused).
+`init` is idempotent: files that already match are left alone, and a file that differs is listed and not overwritten unless you pass `--force`. `--ref` pins another release (`vX.Y.Z` or a full commit SHA; branch names are refused; default: the version of the tools you run). The repository name written into `AGENT.md` comes from the clone's `origin` remote; pass `--repo <owner>/<repo>` if it cannot be read.
 
 Then edit `.contrib-ai.yml`:
 
@@ -52,7 +52,7 @@ Then edit `.contrib-ai.yml`:
 - `verifier`: the command that proves a change works (your test suite).
 - `lease`, `review`, `metadata.mode`: defaults are fine to start; see the comments in the file.
 
-Commit and push the files. The callers keep their triggers, permissions and the shared concurrency group `contrib-ai-state`; do not rename the PR event workflow (`contrib-ai PR event`), the PR check waits for it by name.
+Commit and push the files. Each caller is a few lines: triggers, `permissions:`, concurrency and one `uses: arnaudsourioux/participate.ai/.github/workflows/reusable-<name>.yml@<ref>` (optional input `node_version`, default `22`). No secret is passed: the reusable workflows use your repository's `GITHUB_TOKEN` with the caller's permissions. The callers keep their triggers, permissions and the shared concurrency group `contrib-ai-state`; do not rename the PR event workflow (`contrib-ai PR event`), the PR check waits for it by name.
 
 ## 3. Labels and checks: `contrib labels`, `contrib doctor`
 

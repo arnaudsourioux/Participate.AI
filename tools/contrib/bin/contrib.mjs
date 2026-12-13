@@ -1,22 +1,44 @@
 #!/usr/bin/env node
-// Usage:
-//   contrib issue <number>            process commands on one task issue
-//   contrib sweep                     all open tasks + open PRs (scheduled safety net)
-//   contrib pr                        handle the PR event in $GITHUB_EVENT_PATH (workflow_run or pull_request_target)
-//   contrib registry <out-dir> [repos.json] [--previous <path-or-https-url>]   write registry.json; incremental with --previous
-//   contrib doctor                    check .contrib-ai.yml and labels; exit 1 if a check fails
-//   contrib labels                    create the labels task, task:proposed, contrib:claimed
-//   contrib seed <dir> [--dry-run]    create one `task` issue per <dir>/*.md not already present (by title)
-// Repo comes from $GITHUB_REPOSITORY (owner/name), token from $GITHUB_TOKEN.
+// Usage: see USAGE in lib/init.mjs (`contrib help`).
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { client } from '../lib/github.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { ensureLabels, seedTasks, parseSeedTask } from '../lib/seed.mjs';
 import { validateRepoList } from '../lib/core.mjs';
+import { PLATFORM_REPO, TEMPLATES, USAGE, NEXT_STEPS, parseInitArgs, parseRepo, defaultRef, repoFromGitConfig, render, planInit, summarize } from '../lib/init.mjs';
 import { reconcileIssue, sweep, checkPR, closedPR, buildRegistry, findPRForRun } from '../lib/ops.mjs';
 
 const [cmd, arg, arg2] = process.argv.slice(2);
+const readOrUndefined = (f) => readFile(f, 'utf8').catch((e) => { if (e.code === 'ENOENT') return undefined; throw e; });
+
+/** `contrib init`: render the templates, compare with the target directory, write or report. */
+async function init(args) {
+  const opts = parseInitArgs(args);
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const ref = opts.ref || defaultRef(pkg.version);
+  const target = opts.repo || process.env.GITHUB_REPOSITORY || repoFromGitConfig(await readOrUndefined(join(opts.dir, '.git/config')));
+  if (!target) throw new Error('cannot tell the repository: pass --repo owner/name (no github.com origin found)');
+  const vars = { PLATFORM_REPO, REF: ref, REPO: parseRepo(target) };
+  const files = await Promise.all(TEMPLATES.map(async (t) => ({ path: t.dest, content: render(await readFile(new URL(`../templates/${t.src}`, import.meta.url), 'utf8'), vars) })));
+  const existing = {};
+  for (const f of files) { const c = await readOrUndefined(join(opts.dir, f.path)); if (c !== undefined) existing[f.path] = c; }
+  const { write, drift, lines } = summarize(planInit(files, existing, opts), opts);
+  console.log(`contrib init: ${target} -> ${PLATFORM_REPO}@${ref}${opts.check ? ' (check only)' : ''}`);
+  for (const l of lines) console.log(`  ${l}`);
+  for (const f of write) {
+    await mkdir(dirname(join(opts.dir, f.path)), { recursive: true });
+    await writeFile(join(opts.dir, f.path), f.content);
+  }
+  if (opts.check) { if (drift) process.exitCode = 1; }
+  else console.log(NEXT_STEPS);
+}
+
+if (cmd === 'help' || cmd === '--help') { console.log(USAGE); process.exit(0); }
+if (cmd === 'init') {
+  try { await init(process.argv.slice(3)); } catch (e) { console.error(e.message); process.exit(2); }
+  process.exit();
+}
 const repo = process.env.GITHUB_REPOSITORY;
 if (!repo && cmd !== undefined) { console.error('set GITHUB_REPOSITORY=owner/name'); process.exit(2); }
 const gh = client();
@@ -66,7 +88,7 @@ try {
     const tasks = await Promise.all(files.map(async (f) => parseSeedTask(await readFile(join(arg, f), 'utf8'))));
     await seedTasks(gh, repo, tasks, { dryRun: arg2 === '--dry-run' });
   } else {
-    console.error('usage: contrib issue <n> | sweep | pr | registry <out-dir> [repos.json] [--previous <path-or-url>] | doctor | labels | seed <dir> [--dry-run]');
+    console.error(USAGE);
     process.exit(2);
   }
 } catch (e) {
