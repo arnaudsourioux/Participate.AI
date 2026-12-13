@@ -4,12 +4,14 @@
 //   contrib sweep                     all open tasks + open PRs (scheduled safety net)
 //   contrib pr                        handle the PR event in $GITHUB_EVENT_PATH (workflow_run or pull_request_target)
 //   contrib registry <out-dir> [repos.json]   write registry.json for the catalogue
+//   contrib doctor                    check .contrib-ai.yml and labels; exit 1 if a check fails
 //   contrib labels                    create the labels task, task:proposed, contrib:claimed
 //   contrib seed <dir> [--dry-run]    create one `task` issue per <dir>/*.md not already present (by title)
 // Repo comes from $GITHUB_REPOSITORY (owner/name), token from $GITHUB_TOKEN.
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { client } from '../lib/github.mjs';
+import { doctor } from '../lib/doctor.mjs';
 import { ensureLabels, seedTasks, parseSeedTask } from '../lib/seed.mjs';
 import { reconcileIssue, sweep, checkPR, closedPR, buildRegistry, findPRForRun } from '../lib/ops.mjs';
 
@@ -34,13 +36,17 @@ try {
     const repos = [...new Set([repo, ...extra])]; // this repo is always listed
     await mkdir(arg, { recursive: true });
     await writeFile(`${arg}/registry.json`, JSON.stringify(await buildRegistry(gh, repos), null, 2));
+  } else if (cmd === 'doctor') {
+    const results = await doctor(gh, repo);
+    for (const r of results) console.log(`${r.ok ? 'ok' : 'error'}: ${r.check}: ${r.message}`);
+    if (results.some((r) => !r.ok)) process.exit(1);
   } else if (cmd === 'labels') await ensureLabels(gh, repo);
   else if (cmd === 'seed') {
     const files = (await readdir(arg)).filter((f) => f.endsWith('.md') && f.toLowerCase() !== 'readme.md').sort();
     const tasks = await Promise.all(files.map(async (f) => parseSeedTask(await readFile(join(arg, f), 'utf8'))));
     await seedTasks(gh, repo, tasks, { dryRun: arg2 === '--dry-run' });
   } else {
-    console.error('usage: contrib issue <n> | sweep | pr | registry <out-dir> [repos.json] | labels | seed <dir> [--dry-run]');
+    console.error('usage: contrib issue <n> | sweep | pr | registry <out-dir> [repos.json] | doctor | labels | seed <dir> [--dry-run]');
     process.exit(2);
   }
 } catch (e) {
