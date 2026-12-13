@@ -53,7 +53,8 @@ test('metadata parsing', () => {
   assert.deepEqual(m.errors, []);
   assert.equal(m.task, 3);
   assert.equal(m.fields.Organization, 'Acme');
-  assert.match(parseMetadata('Task: #3\n').errors.join(), /Closes #3/);
+  assert.match(parseMetadata('Task: #3\n').closing, /Closes #3/);
+  assert.equal(parseMetadata('Task: #3\n').errors.some((e) => /Closes/.test(e)), false, 'not a metadata error');
   assert.match(parseMetadata(body().replace('declared', 'guessed')).errors.join(), /Effort-Source/);
   assert.deepEqual(parseMetadata(body() + 'Compute: local\n').errors, []);
   assert.match(parseMetadata(body() + 'Compute: cloud\n').errors.join(), /Compute/);
@@ -259,8 +260,8 @@ test('metadata: bad task number, case-insensitive keys, first value wins, closin
   assert.match(parseMetadata('Task: soon\n').errors.join(), /issue number/);
   const m = parseMetadata('task: #4\nTASK: #5\nFixes #4\ncontributor: @a\nagent: x\nmodel: y\neffort: unknown\neffort-source: Measured');
   assert.deepEqual([m.task, m.errors], [4, []]);
-  for (const kw of ['Close', 'closed', 'fix', 'Fixed', 'resolves', 'Resolved']) assert.equal(parseMetadata(body().replace('Closes #3', `${kw} #3`)).errors.length, 0, kw);
-  assert.match(parseMetadata(body().replace('Closes #3', 'Closes #33')).errors.join(), /Closes #3/);
+  for (const kw of ['Close', 'closed', 'fix', 'Fixed', 'resolves', 'Resolved']) assert.equal(parseMetadata(body().replace('Closes #3', `${kw} #3`)).closing, null, kw);
+  assert.match(parseMetadata(body().replace('Closes #3', 'Closes #33')).closing, /Closes #3/);
   assert.deepEqual(parseMetadata('').errors, ['missing field Task', 'missing field Contributor', 'missing field Agent', 'missing field Model', 'missing field Effort', 'missing field Effort-Source']);
 });
 
@@ -293,6 +294,23 @@ test('PR verdict: closed task, non-task issue, unreserved task, wrong Contributo
   const noEffort = { ...base, body: body().replace(/Effort: .*\n/, '') };
   assert.deepEqual([checkPullRequest(noEffort).ok, checkPullRequest(noEffort).blocking], [false, false]);
   assert.equal(checkPullRequest({ ...noEffort, config: mergeConfig({ metadata: { mode: 'block' } }) }).blocking, true);
+});
+
+test('checkPullRequest: a task PR without "Closes #n" blocks in every metadata mode', () => {
+  const state = { ...emptyState(), lease: { user: 'alice' } };
+  const base = { body: body(), author: 'alice', files: ['src/a.js'], state, issueOpen: true, isTaskIssue: true, config, issueBody: '' };
+  const noClose = { ...base, body: body().replace('Closes #3\n', '') };
+  for (const mode of ['warn', 'block']) {
+    const cfg = mergeConfig({ metadata: { mode } });
+    const v = checkPullRequest({ ...noClose, config: cfg });
+    assert.equal(v.blocking, true, mode);
+    assert.match(v.errors.join('; '), /add the line `Closes #3` to the PR body/, mode);
+    assert.equal(checkPullRequest({ ...base, config: cfg }).blocking, false, `${mode}: with Closes #3`);
+  }
+  // a PR without a Task: line has no task to close: unaffected
+  const plain = checkPullRequest({ ...base, body: 'refactor, see #3', files: ['.github/x.yml'] });
+  assert.equal(plain.blocking, false);
+  assert.equal(plain.errors.some((e) => /Closes/.test(e)), false);
 });
 
 test('mergeConfig: sections merge one level deep, scalars and lists replace', () => {

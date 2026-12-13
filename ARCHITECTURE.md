@@ -80,8 +80,7 @@ A task is an open issue labelled `task` (proposals use `task:proposed`; a mainta
 - **Release.** Holder or maintainer (`OWNER`, `MEMBER`, `COLLABORATOR`), also while in review (it unlinks the PR). The reason is one of `task_wrong`, `missing_info`, `blocked`, `out_of_time`, `other`; anything else is recorded as `other`.
 - **Expiry.** A lease without a linked PR expires at `expiresAt`; the next run on the issue (command or sweep) applies it. A blocking PR is not linked, so the lease keeps running.
 - **PR linked.** A non-blocking PR from the holder sets `state.pr` and freezes the lease (no expiry, hard limit ignored) until the PR closes. If a reviewer requests changes and the holder neither pushes nor comments on the PR for `review.stale_days` (7), the PR gets a warning 24 h before, then the task is freed; the PR stays open but its `contrib-ai/task` status turns to failure (author no longer holds the task).
-- **Close.** A merged task PR should carry `Closes #n`, so GitHub closes the issue; `closedPR` clears the lease and records `done`. A holder's PR merged before any check linked it also counts. A PR closed unmerged frees the task. A missed close event is repaired by the sweep (linked PR no longer open, or closed issue still labelled claimed). A task issue closed by hand clears its lease.
-- **Gap (warn mode).** A missing `Closes #n` is a metadata error, so it blocks only in `metadata.mode: block`. In `warn` mode a task PR merged without it leaves the issue open, and the next run shows the task as open again (with `done` recorded). Maintainers must close it by hand.
+- **Close.** A task PR must carry `Closes #n` (the check blocks without it, in every metadata mode), so GitHub closes the issue; `closedPR` clears the lease and records `done`. A holder's PR merged before any check linked it also counts. A PR closed unmerged frees the task. A missed close event is repaired by the sweep (linked PR no longer open, or closed issue still labelled claimed). A task issue closed by hand clears its lease.
 
 ```mermaid
 stateDiagram-v2
@@ -93,7 +92,6 @@ stateDiagram-v2
   Reserved --> Done: holder PR merged before linking
   InReview --> Open: PR closed unmerged, /release, or stale review
   InReview --> Done: PR merged, issue closed
-  InReview --> Open: PR merged, issue left open (warn mode gap)
   Open --> Closed: issue closed by hand
   Reserved --> Closed: issue closed by hand
   InReview --> Closed: issue closed by hand
@@ -102,7 +100,7 @@ stateDiagram-v2
 ```
 
 ### PR check
-`checkPullRequest` produces the `contrib-ai/task` commit status (required on `main`, see below) and one feedback comment updated in place. For a PR whose metadata names a task, it blocks when the task is not an open task issue, is not reserved by the PR author, `Contributor` differs from the author, or changed files fall outside the task's `Allowed paths` (or `paths.allow`) or inside `paths.deny`. Metadata errors (missing field, invalid `Compute` or `Effort-Source`, no `Closes #n`) block only in `metadata.mode: block`; missing evidence sections are warnings. PRs without a `Task:` line (maintainer PRs) report no metadata errors in either mode: they are never blocked, not scope-checked, get the status description "No task linked" and no feedback comment (an existing one is updated to say no task is linked). A `Task:` line that is present but invalid or malformed (empty, `**Task:** #5`, `Task : #5`) keeps its errors. The sweep re-checks every open PR whose body has a `Task:` line.
+`checkPullRequest` produces the `contrib-ai/task` commit status (required on `main`, see below) and one feedback comment updated in place. For a PR whose metadata names a task, it blocks when the task is not an open task issue, is not reserved by the PR author, `Contributor` differs from the author, or changed files fall outside the task's `Allowed paths` (or `paths.allow`) or inside `paths.deny`, or the body lacks `Closes #n` for that task (in every mode, so a merge always closes the issue). Other metadata errors (missing field, invalid `Compute` or `Effort-Source`) block only in `metadata.mode: block`; missing evidence sections are warnings. PRs without a `Task:` line (maintainer PRs) report no metadata errors in either mode: they are never blocked, not scope-checked, get the status description "No task linked" and no feedback comment (an existing one is updated to say no task is linked). A `Task:` line that is present but invalid or malformed (empty, `**Task:** #5`, `Task : #5`) keeps its errors. The sweep re-checks every open PR whose body has a `Task:` line.
 
 **Merge gate.** The `protect-main` ruleset on the default branch requires the `test` job (`verify`: tests and coverage ratchet) and the `contrib-ai/task` status, both from GitHub Actions, on the PR's latest commit, with the branch up to date with `main`; every commit must carry a signature GitHub verifies; CodeQL code scanning must report no error-level or high-severity security alert (needs CodeQL default setup enabled, otherwise every PR waits); force-push and deletion are blocked; Dependabot (`.github/dependabot.yml`) proposes weekly npm and GitHub Actions updates; its `directories` globs cover every package, so a new package needs no config change, and its PRs go through the same gate; nobody can bypass it, the owner included. Fork PRs get both checks (`contrib-ai/task` is posted by the `workflow_run` job in the base repository; first-time contributors' runs wait for a maintainer's approval). PRs without a `Task:` line get a passing `contrib-ai/task` ("No task linked"). If the shared `contrib-ai-state` concurrency group cancels a pending check run, the status never arrives: the sweep re-checks task PRs; for other PRs, edit the PR body or re-run the workflow.
 
@@ -132,7 +130,7 @@ A local server on `127.0.0.1:8787` (`BUDGET_PORT`). The agent points `ANTHROPIC_
 | AI keys | Never leave the contributor's machine; the budget proxy never logs or returns its key. The cap holds only if the agent cannot reach the provider directly (network policy, not enforced by the proxy) |
 | GitHub token | The MCP server uses the contributor's own token, locally; the platform has no contributor credentials |
 
-Known limits: state consistency relies on one concurrency group and the sweep, not on a lock; GitHub's cron delays the safety net; anyone can `/claim` (only `max_active` per account, no reputation gate yet: D19, D21; `min_merged_prs` applies to reviewers only); organization and effort metadata are self-declared; a merged PR without `Closes #n` reopens its task in `warn` mode (see Close).
+Known limits: state consistency relies on one concurrency group and the sweep, not on a lock; GitHub's cron delays the safety net; anyone can `/claim` (only `max_active` per account, no reputation gate yet: D19, D21; `min_merged_prs` applies to reviewers only); organization and effort metadata are self-declared.
 
 ## Not built yet
 Task difficulty labels and reputation control (D19, issue #38), budget proxy follow-ups (#32-#34), E0 (project onboarding), E3b, E4 (frozen), `auto_merge` (config key exists, not implemented).
