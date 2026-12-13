@@ -1,27 +1,14 @@
-name: contrib-ai PR check
-# pull_request_target runs the BASE branch code with a write token.
-# Never check out or execute the PR head here: the files are read through the API only.
+name: contrib-ai PR event
+# Step 1 of the PR check. Runs in the PR's context (fork code, read-only token, no secrets) and does nothing:
+# its completion triggers contrib-pr-check.yml, which runs the default branch code with a write token.
+# This replaces pull_request_target, which GitHub blocks by default on public repositories since 2026-12-02.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened, closed]
-permissions:
-  contents: read
-  issues: write
-  pull-requests: write
-  statuses: write
-concurrency:
-  group: contrib-ai-state
-  cancel-in-progress: false
+permissions: {}
 jobs:
-  check:
+  record:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 1
     steps:
-      - uses: actions/checkout@v7
-        with: { ref: "${{ github.event.repository.default_branch }}" }
-      - uses: actions/setup-node@v7
-        with: { node-version: 22 }
-      - run: npm ci --prefix tools/contrib --omit=dev
-      - run: node tools/contrib/bin/contrib.mjs pr
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: echo "PR event recorded; contrib-ai PR check runs next."

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeGitHub } from './fake-github.mjs';
 import { client } from '../lib/github.mjs';
-import { reconcileIssue, checkPR, closedPR, sweep, buildRegistry } from '../lib/ops.mjs';
+import { reconcileIssue, checkPR, closedPR, sweep, buildRegistry, findPRForRun } from '../lib/ops.mjs';
 import { decodeState } from '../lib/core.mjs';
 
 const repo = 'org/proj';
@@ -109,4 +109,13 @@ test('missed "PR closed" event: the sweep frees the task', async () => {
   await sweep(gh, repo, { now: at(30), log: quiet });
   assert.equal(state(fake, 1).lease, null);
   assert.match(state(fake, 1).history.at(-1).event, /closed without merge/);
+});
+
+test('workflow_run: PR found by head SHA, open or closed', async () => {
+  const { fake, gh } = setup();
+  fake.addPull(20, { login: 'alice', body: 'x' });
+  fake.addPull(21, { login: 'bob', body: 'y', state: 'closed' });
+  assert.equal((await findPRForRun(gh, repo, { head_sha: 'sha20' })).number, 20);
+  assert.equal((await findPRForRun(gh, repo, { head_sha: 'sha21' })).number, 21);
+  assert.equal(await findPRForRun(gh, repo, { head_sha: 'nope' }), null);
 });
