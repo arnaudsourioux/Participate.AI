@@ -198,19 +198,30 @@ export async function sweep(gh, repo, { now = new Date(), log = console.log } = 
   }
 }
 
-/** Registry of merged PRs for a list of repos. */
-export async function buildRegistry(gh, repos, { now = new Date() } = {}) {
-  const entries = [];
+const entryKey = (e) => `${e.repo}#${e.pr}#${e.kind || 'pr'}#${e.author}`;
+export const OVERLAP_MS = 864e5; // re-read one day before the previous run, in case of clock skew or late updates
+
+/**
+ * Registry of merged PRs for a list of repos. With `previous` (an earlier registry.json), only PRs updated since
+ * its generated_at minus OVERLAP_MS are fetched; its contributions for these repos are kept and deduplicated.
+ */
+export async function buildRegistry(gh, repos, { now = new Date(), previous = null } = {}) {
+  const since = previous && Array.isArray(previous.contributions) && Date.parse(previous.generated_at) ? Date.parse(previous.generated_at) - OVERLAP_MS : null;
+  const byKey = new Map();
+  if (since !== null) for (const e of previous.contributions) if (repos.includes(e.repo)) byKey.set(entryKey(e), e);
   for (const repo of repos) {
-    const prs = await gh.all(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc`);
-    for (const pr of prs) {
-      if (!pr.merged_at) continue;
-      const entry = registryEntry(repo, pr);
-      entries.push(entry);
-      if (entry.task) entries.push(...reviewEntries(repo, pr, entry.task, (await loadState(gh, repo, entry.task).catch(() => null))?.state));
+    scan: for await (const page of gh.pages(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc`)) {
+      for (const pr of page) {
+        if (since !== null && pr.updated_at && Date.parse(pr.updated_at) < since) break scan; // sorted by update time: the rest is older
+        if (!pr.merged_at) continue;
+        const entry = registryEntry(repo, pr);
+        const fresh = [entry, ...(entry.task ? reviewEntries(repo, pr, entry.task, (await loadState(gh, repo, entry.task).catch(() => null))?.state) : [])];
+        for (const e of fresh) byKey.set(entryKey(e), e);
+      }
     }
   }
-  entries.sort((a, b) => b.merged_at.localeCompare(a.merged_at));
+  const entries = [...byKey.values()];
+  entries.sort((a, b) => b.merged_at.localeCompare(a.merged_at) || entryKey(a).localeCompare(entryKey(b)));
   const stats = Object.fromEntries(summarize(entries, now).map((s) => [s.repo, s]));
   const projects = [];
   for (const repo of repos) {

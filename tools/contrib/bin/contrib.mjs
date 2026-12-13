@@ -3,7 +3,7 @@
 //   contrib issue <number>            process commands on one task issue
 //   contrib sweep                     all open tasks + open PRs (scheduled safety net)
 //   contrib pr                        handle the PR event in $GITHUB_EVENT_PATH (workflow_run or pull_request_target)
-//   contrib registry <out-dir> [repos.json]   write registry.json for the catalogue
+//   contrib registry <out-dir> [repos.json] [--previous <path-or-https-url>]   write registry.json; incremental with --previous
 //   contrib doctor                    check .contrib-ai.yml and labels; exit 1 if a check fails
 //   contrib labels                    create the labels task, task:proposed, contrib:claimed
 //   contrib seed <dir> [--dry-run]    create one `task` issue per <dir>/*.md not already present (by title)
@@ -20,6 +20,19 @@ const repo = process.env.GITHUB_REPOSITORY;
 if (!repo && cmd !== undefined) { console.error('set GITHUB_REPOSITORY=owner/name'); process.exit(2); }
 const gh = client();
 
+/** Previous registry.json from a file or an https URL; null (full scan) on any failure. */
+async function loadPrevious(src) {
+  try {
+    const text = /^https:\/\//.test(src) ? await fetch(src).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); }) : await readFile(src, 'utf8');
+    const data = JSON.parse(text);
+    if (!Array.isArray(data.contributions) || !Date.parse(data.generated_at)) throw new Error('not a registry.json');
+    return data;
+  } catch (e) {
+    console.error(`previous registry unavailable (${e.message}): full scan`);
+    return null;
+  }
+}
+
 try {
   if (cmd === 'issue') await reconcileIssue(gh, repo, Number(arg));
   else if (cmd === 'sweep') await sweep(gh, repo);
@@ -32,10 +45,15 @@ try {
     else if (pr.state === 'closed') await closedPR(gh, repo, pr);
     else console.log(JSON.stringify(await checkPR(gh, repo, pr)));
   } else if (cmd === 'registry') {
-    const extra = arg2 ? JSON.parse(await readFile(arg2, 'utf8')) : [];
+    const rest = process.argv.slice(4);
+    const p = rest.indexOf('--previous');
+    const prevSrc = p >= 0 ? rest.splice(p, 2)[1] : null;
+    const extra = rest[0] ? JSON.parse(await readFile(rest[0], 'utf8')) : [];
     const repos = [...new Set([repo, ...extra])]; // this repo is always listed
+    const previous = prevSrc ? await loadPrevious(prevSrc) : null;
+    console.log(previous ? `incremental from ${previous.generated_at}` : 'full scan');
     await mkdir(arg, { recursive: true });
-    await writeFile(`${arg}/registry.json`, JSON.stringify(await buildRegistry(gh, repos), null, 2));
+    await writeFile(`${arg}/registry.json`, JSON.stringify(await buildRegistry(gh, repos, { previous }), null, 2));
   } else if (cmd === 'doctor') {
     const results = await doctor(gh, repo);
     for (const r of results) console.log(`${r.ok ? 'ok' : 'error'}: ${r.check}: ${r.message}`);
@@ -46,7 +64,7 @@ try {
     const tasks = await Promise.all(files.map(async (f) => parseSeedTask(await readFile(join(arg, f), 'utf8'))));
     await seedTasks(gh, repo, tasks, { dryRun: arg2 === '--dry-run' });
   } else {
-    console.error('usage: contrib issue <n> | sweep | pr | registry <out-dir> [repos.json] | doctor | labels | seed <dir> [--dry-run]');
+    console.error('usage: contrib issue <n> | sweep | pr | registry <out-dir> [repos.json] [--previous <path-or-url>] | doctor | labels | seed <dir> [--dry-run]');
     process.exit(2);
   }
 } catch (e) {
