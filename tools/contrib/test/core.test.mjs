@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest } from '../lib/core.mjs';
+import { missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
 
 const config = mergeConfig({});
 const t0 = new Date('2026-12-14T10:00:00Z');
@@ -83,4 +83,28 @@ test('evidence section (warning only)', () => {
   const state = applyCommand(emptyState(), { cmd: 'claim' }, ctx('alice')).state;
   const v = checkPullRequest({ body: body(), author: 'alice', files: ['src/a.js'], state, issueOpen: true, isTaskIssue: true, config, issueBody: '' });
   assert.equal(v.ok, true); assert.equal(v.blocking, false); assert.equal(v.warnings.length, 1);
+});
+
+test('parseEffort: numbers from free text', () => {
+  const cases = [
+    ['120k in / 8k out, $0.42, 25 min', { tokens_in: 120000, tokens_out: 8000, cost_usd: 0.42, minutes: 25 }],
+    ['1.2M input tokens, 40k output tokens, 3.10 USD, 1h 30min', { tokens_in: 1200000, tokens_out: 40000, cost_usd: 3.1, minutes: 90 }],
+    ['120,000 tokens in, 8,000 tokens out', { tokens_in: 120000, tokens_out: 8000, cost_usd: null, minutes: null }],
+    ['2 h', { tokens_in: null, tokens_out: null, cost_usd: null, minutes: 120 }],
+    ['45m on a local RTX 4090', { tokens_in: null, tokens_out: null, cost_usd: null, minutes: 45 }],
+    ['$1.5', { tokens_in: null, tokens_out: null, cost_usd: 1.5, minutes: null }],
+    ['30k in, 2M out', { tokens_in: 30000, tokens_out: 2000000, cost_usd: null, minutes: null }],
+    ['unknown', { tokens_in: null, tokens_out: null, cost_usd: null, minutes: null }],
+    ['', { tokens_in: null, tokens_out: null, cost_usd: null, minutes: null }],
+    ['subscription, no figures', { tokens_in: null, tokens_out: null, cost_usd: null, minutes: null }],
+  ];
+  for (const [text, want] of cases) assert.deepEqual(parseEffort(text), want, text);
+  assert.deepEqual(parseEffort(undefined), parseEffort(''));
+  assert.deepEqual(parseEffort(42), parseEffort(''));
+});
+
+test('registryEntry keeps the Effort string and adds effort_parsed', () => {
+  const e = registryEntry('o/r', { number: 3, merged_at: '2026-12-13T00:00:00Z', user: { login: 'a' }, body: 'Task: #1\nEffort: 10k in / 1k out, $0.05, 5 min' });
+  assert.equal(e.effort, '10k in / 1k out, $0.05, 5 min');
+  assert.deepEqual(e.effort_parsed, { tokens_in: 10000, tokens_out: 1000, cost_usd: 0.05, minutes: 5 });
 });
