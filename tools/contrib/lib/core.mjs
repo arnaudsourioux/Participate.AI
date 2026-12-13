@@ -237,12 +237,17 @@ export function summarize(entries, now, days = 30) {
   const byRepo = {};
   for (const e of entries) {
     const r = (byRepo[e.repo] ||= { repo: e.repo, merged: 0, via_platform: 0, contributors: new Set(), contributors_30d: new Set(), organizations: new Set(), first: e.merged_at });
+    if (e.kind === 'review') {
+      r.reviews = (r.reviews || 0) + 1;
+      r.contributors.add(e.author); if (Date.parse(e.merged_at) >= since) r.contributors_30d.add(e.author); if (e.organization) r.organizations.add(e.organization);
+      continue;
+    }
     r.merged++;
     if (e.via_platform) { r.via_platform++; r.contributors.add(e.author); if (Date.parse(e.merged_at) >= since) r.contributors_30d.add(e.author); if (e.organization) r.organizations.add(e.organization); }
     if (e.merged_at < r.first) r.first = e.merged_at;
   }
   return Object.values(byRepo).map((r) => ({
-    repo: r.repo, merged: r.merged, via_platform: r.via_platform,
+    repo: r.repo, merged: r.merged, via_platform: r.via_platform, reviews: r.reviews || 0,
     via_platform_ratio: r.merged ? +(r.via_platform / r.merged).toFixed(3) : 0,
     contributors: r.contributors.size, contributors_30d: r.contributors_30d.size,
     organizations: [...r.organizations].sort(), first_contribution: r.first,
@@ -352,4 +357,23 @@ export function applyReviewCommand(input, command, { actor, now, config, prAutho
     return { state, ok: true, message: 'review slot released' };
   }
   return { state, ok: false, message: 'unknown command' };
+}
+
+/** Commit status for contrib-ai/review. reviews: current reviews of the PR; needed: review.peer_reviews. */
+export function reviewStatus(reviews = [], needed) {
+  const done = reviews.filter((r) => r.status === 'done');
+  const fix = done.filter((r) => r.verdict === 'fix');
+  const accepted = done.filter((r) => r.verdict === 'accept').length;
+  if (fix.length) return { state: 'failure', description: `Changes requested by ${fix.map((r) => '@' + r.user).join(', ')}`.slice(0, 130) };
+  if (accepted >= needed) return { state: 'success', description: `${accepted}/${needed} peer reviews accepted` };
+  return { state: 'pending', description: `${accepted}/${needed} peer reviews accepted; review with /claim-review on the task` };
+}
+
+/** Registry entries for the done reviews of a merged task PR. */
+export function reviewEntries(repo, pr, task, state) {
+  if (!state || state.reviewsFor !== pr.number) return [];
+  return (state.reviews || []).filter((r) => r.status === 'done').map((r) => ({
+    repo, pr: pr.number, task, kind: 'review', merged_at: pr.merged_at, reviewed_at: r.at, author: r.user, verdict: r.verdict,
+    organization: r.organization || null, agent: null, model: null, compute: null, effort: null, effort_source: null, via_platform: true,
+  }));
 }

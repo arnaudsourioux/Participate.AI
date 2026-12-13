@@ -184,3 +184,39 @@ test('peer review through issue comments: eligibility from merged PRs, verdicts 
   assert.match(fake.stateOf(1).body, /Peer reviews: @bob accept/);
   assert.equal(st.lease.user, 'alice', 'the task lease is untouched');
 });
+
+test('contrib-ai/review status follows the reviews; registry credits reviewers; off = nothing', async () => {
+  const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 2\npaths:\n  allow: ["src/**"]\n' });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  const reviewStatuses = () => fake.db.statuses.filter((s) => s.context === 'contrib-ai/review');
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  const pr = fake.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] });
+  await checkPR(gh, repo, pr, { now: t0 });
+  assert.equal(reviewStatuses().at(-1).state, 'pending');
+  for (const u of ['bob', 'carol']) fake.addPull(100 + u.length, { login: u, body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
+  fake.comment(1, 'bob', '/claim-review'); fake.comment(1, 'carol', '/claim-review');
+  fake.comment(1, 'bob', '/review accept npm test passes');
+  fake.comment(1, 'carol', '/review fix the regex misses 1h30');
+  await reconcileIssue(gh, repo, 1, { now: at(5), log: quiet });
+  assert.equal(reviewStatuses().at(-1).state, 'failure');
+  fake.comment(1, 'carol', '/review accept fixed, npm test passes');
+  await reconcileIssue(gh, repo, 1, { now: at(10), log: quiet });
+  assert.equal(reviewStatuses().at(-1).state, 'success');
+
+  Object.assign(pr, { state: 'closed', merged_at: '2026-12-14T12:00:00Z' });
+  await closedPR(gh, repo, pr, { now: at(20) });
+  const reg = await buildRegistry(gh, [repo], { now: at(30) });
+  const p = reg.projects[0];
+  assert.equal(p.contributors, 3); assert.equal(p.reviews, 2); assert.equal(p.merged, 3, 'review entries are not PRs');
+  assert.deepEqual(reg.contributions.filter((c) => c.kind === 'review').map((c) => [c.author, c.verdict]).sort(), [['bob', 'accept'], ['carol', 'accept']]);
+
+  // feature off: no review status
+  const off = fakeGitHub({ repo, config: 'paths:\n  allow: ["src/**"]\n' });
+  const gh2 = client({ token: 'x', fetchImpl: off.fetch });
+  off.addIssue(1); off.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh2, repo, 1, { now: t0, log: quiet });
+  await checkPR(gh2, repo, off.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] }), { now: t0 });
+  assert.equal(off.db.statuses.filter((s) => s.context === 'contrib-ai/review').length, 0);
+});
