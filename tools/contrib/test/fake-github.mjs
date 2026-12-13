@@ -10,7 +10,7 @@ export const GOOD_SETTINGS = {
 
 export function fakeGitHub({ repo = 'org/proj', config = null, description = 'demo', contents = {}, settings = {} } = {}) {
   let nextId = 1000;
-  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config,
+  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], checkRuns: [], workflowRuns: [], reactions: [], files: new Map(), pulls: new Map(), config,
     settings: { ...GOOD_SETTINGS, ...settings } };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
 
@@ -91,8 +91,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
     }
     if ((m = p.match(/^\/issues\/(\d+)$/)) && method === 'GET') { const i = db.issues.get(+m[1]) || db.pulls.get(+m[1]); return i ? json(i.head ? { ...i, pull_request: {} } : i) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/issues\/(\d+)\/comments$/))) {
-      if (method === 'GET') return json(db.comments.filter((c) => c.issue === +m[1]));
-      const c = { id: nextId++, issue: +m[1], user: api.actor || bot, body: b.body, author_association: 'NONE' }; db.comments.push(c); return json(c, 201);
+      if (method === 'GET') return db.issues.has(+m[1]) || db.pulls.has(+m[1]) || db.comments.some((c) => c.issue === +m[1]) ? json(db.comments.filter((c) => c.issue === +m[1])) : json({ message: 'Not Found' }, 404);
+      const c = { id: nextId++, issue: +m[1], user: api.actor || bot, body: b.body, author_association: 'NONE', created_at: api.now || new Date().toISOString() }; db.comments.push(c); return json(c, 201);
     }
     if ((m = p.match(/^\/issues\/comments\/(\d+)$/)) && method === 'PATCH') { const c = db.comments.find((x) => x.id === +m[1]); c.body = b.body; return json(c); }
     if ((m = p.match(/^\/issues\/comments\/(\d+)\/reactions$/))) { db.reactions.push({ id: +m[1], content: b.content }); return json({}, 201); }
@@ -102,7 +102,7 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
     if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'GET') { const x = db.pulls.get(+m[1]); return x ? json(x) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/pulls\/(\d+)\/reviews$/))) return json(db.reviews.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/comments$/))) return json(db.reviewComments.get(+m[1]) || []);
-    if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((filename) => ({ filename })));
+    if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((f) => (typeof f === 'string' ? { filename: f } : f)));
     if (p === '/pulls') {
       const st = u.searchParams.get('state');
       let list = [...db.pulls.values()].filter((x) => x.state === st);
@@ -113,6 +113,13 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
       if (next) next.searchParams.set('page', page + 1);
       return new Response(JSON.stringify(list.slice((page - 1) * size, page * size)), { status: 200, headers: { 'content-type': 'application/json', ...(next ? { link: `<${next}>; rel="next"` } : {}) } });
     }
+    if ((m = p.match(/^\/commits\/([^/]+)\/status$/))) {
+      const latest = new Map(); // combined status: latest state per context
+      for (const st of db.statuses.filter((x) => x.sha === m[1])) latest.set(st.context, st);
+      return json({ sha: m[1], statuses: [...latest.values()] });
+    }
+    if ((m = p.match(/^\/commits\/([^/]+)\/check-runs$/))) { const runs = db.checkRuns.filter((x) => x.head_sha === m[1]); return json({ total_count: runs.length, check_runs: runs }); }
+    if (method === 'GET' && p === '/actions/runs') { const runs = db.workflowRuns.filter((x) => x.head_sha === u.searchParams.get('head_sha')); return json({ total_count: runs.length, workflow_runs: runs }); }
     if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
     return json({ message: `fake: unhandled ${method} ${p}` }, 500);
   };
