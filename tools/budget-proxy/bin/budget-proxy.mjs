@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Start the budget proxy on 127.0.0.1. Configuration (environment):
 //   BUDGET_CAP_USD          hard cap in USD (required)
-//   BUDGET_DIR              journal directory (default ./.budget)
+//   BUDGET_DIR              journal directory (default ./.budget); one proxy per directory (journal.lock)
 //   BUDGET_PRICES           signed price table JSON file (required)
 //   BUDGET_PRICES_PUBKEY    Ed25519 public key PEM file (required)
 //   BUDGET_PRICES_MAX_AGE_DAYS  default 30
