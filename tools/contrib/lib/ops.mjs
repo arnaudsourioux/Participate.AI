@@ -118,6 +118,19 @@ export async function closedPR(gh, repo, pr, { now = new Date() } = {}) {
   await setClaimedLabel(gh, repo, meta.task, false, issue.labels);
 }
 
+/**
+ * PR for a workflow_run event. Only GitHub-recorded fields are trusted (head_sha, head_repository);
+ * nothing produced by the PR's own run (artifacts, logs) is read.
+ */
+export async function findPRForRun(gh, repo, run) {
+  const sha = run.head_sha, headRepo = run.head_repository?.full_name;
+  const match = (p) => p.head?.sha === sha && (!headRepo || !p.head?.repo || p.head.repo.full_name === headRepo);
+  const open = (await gh.all(`/repos/${repo}/pulls?state=open`)).find(match);
+  if (open) return open;
+  const recent = (await gh.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`)) || [];
+  return recent.find(match) || null;
+}
+
 /** Periodic safety net: commands missed by cancelled runs, expiries, PR links. */
 export async function sweep(gh, repo, { now = new Date(), log = console.log } = {}) {
   const config = await getConfig(gh, repo);

@@ -2,7 +2,7 @@
 // Usage:
 //   contrib issue <number>            process commands on one task issue
 //   contrib sweep                     all open tasks + open PRs (scheduled safety net)
-//   contrib pr                        handle the pull_request_target event in $GITHUB_EVENT_PATH
+//   contrib pr                        handle the PR event in $GITHUB_EVENT_PATH (workflow_run or pull_request_target)
 //   contrib registry <out-dir> [repos.json]   write registry.json for the catalogue
 //   contrib labels                    create the labels task, task:proposed, contrib:claimed
 //   contrib seed <dir> [--dry-run]    create one `task` issue per <dir>/*.md not already present (by title)
@@ -11,7 +11,7 @@ import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { client } from '../lib/github.mjs';
 import { ensureLabels, seedTasks, parseSeedTask } from '../lib/seed.mjs';
-import { reconcileIssue, sweep, checkPR, closedPR, buildRegistry } from '../lib/ops.mjs';
+import { reconcileIssue, sweep, checkPR, closedPR, buildRegistry, findPRForRun } from '../lib/ops.mjs';
 
 const [cmd, arg, arg2] = process.argv.slice(2);
 const repo = process.env.GITHUB_REPOSITORY;
@@ -23,8 +23,12 @@ try {
   else if (cmd === 'sweep') await sweep(gh, repo);
   else if (cmd === 'pr') {
     const event = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8'));
-    if (event.action === 'closed') await closedPR(gh, repo, event.pull_request);
-    else console.log(JSON.stringify(await checkPR(gh, repo, event.pull_request)));
+    // workflow_run (default): the PR is looked up through the API from the run's head SHA.
+    // pull_request_target (still supported where the repository's Actions policy allows it): PR in the payload.
+    const pr = event.workflow_run ? await findPRForRun(gh, repo, event.workflow_run) : event.pull_request;
+    if (!pr) console.log('no pull request found for this run');
+    else if (pr.state === 'closed') await closedPR(gh, repo, pr);
+    else console.log(JSON.stringify(await checkPR(gh, repo, pr)));
   } else if (cmd === 'registry') {
     const extra = arg2 ? JSON.parse(await readFile(arg2, 'utf8')) : [];
     const repos = [...new Set([repo, ...extra])]; // this repo is always listed
