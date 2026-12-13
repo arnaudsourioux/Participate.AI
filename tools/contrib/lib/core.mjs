@@ -204,6 +204,10 @@ export function taskPaths(issueBody = '') {
 /** Full PR verdict, given facts fetched by the caller. */
 export function checkPullRequest({ body, author, files, state, issueOpen, isTaskIssue, config, issueBody }) {
   const meta = parseMetadata(body);
+  // No Task line at all: a maintainer PR. Metadata is optional there, so report nothing.
+  // A Task line that is present but invalid or malformed (empty, "**Task:** #5", "Task : #5")
+  // keeps its errors, so the contributor learns the task was not linked.
+  if (!('Task' in meta.fields) && !/^[\s>*_`]*task[\s*_`]*:/im.test(body)) meta.errors = [];
   const errors = [...meta.errors];
   if (meta.closing) errors.push(meta.closing);
   if (meta.task) {
