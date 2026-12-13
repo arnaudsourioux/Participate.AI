@@ -1,0 +1,38 @@
+name: ci gate
+# Single required check: posts the `ci-ok` commit status on the PR head once every other check run
+# and status on that commit has passed, so a new workflow or job is required without editing the ruleset.
+# Triggered like contrib-pr-check.yml: workflow_run runs the default branch code, so a PR cannot change
+# the gate that judges it. Never check out or execute the PR head here; checks are read through the API.
+on:
+  workflow_run:
+    workflows: ["contrib-ai PR event"]
+    types: [completed]
+permissions:
+  contents: read
+  checks: read
+  statuses: write
+concurrency:
+  # A newer event on the same branch replaces the wait (the newer run posts the status).
+  group: ci-gate-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+jobs:
+  ci-ok:
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-latest
+    # Above the gate's own 30-minute limit: if the job is killed, the status stays pending and the merge stays blocked.
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: node tools/ci-gate/bin/ci-gate.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_GATE_SHA: ${{ github.event.workflow_run.head_sha }}
+          # Waited for even before it is posted (it comes from another workflow_run job).
+          CI_GATE_EXPECT: contrib-ai/task
+          # Advisory status (peer review), not a merge condition.
+          CI_GATE_EXCLUDE: contrib-ai/review

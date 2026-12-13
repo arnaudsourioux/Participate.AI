@@ -28,7 +28,7 @@ These rules apply to humans and agents alike. The task workflow (claim, heartbea
 
 ## Pull requests
 - Follow AGENT.md: reserve the task first, branch `task-<n>`, only the allowed paths, metadata block at the end.
-- Sign every commit. `main` requires verified signatures, the `test` and `contrib-ai/task` checks, an up-to-date branch and CodeQL with no high or error alert (ruleset `protect-main`, see ARCHITECTURE.md).
+- Sign every commit. `main` requires verified signatures, the `ci-ok` gate (every other check on the PR passed), the `test` and `contrib-ai/task` checks, an up-to-date branch and CodeQL with no high or error alert (ruleset `protect-main`, see ARCHITECTURE.md).
 - Evidence sections are honest and specific: what you ran, what it printed, what you did not check. Unknown effort is `unknown`.
 - List real limitations. A known gap written down is better than a hidden one.
 - Changes to `.github/`, `.contrib-ai.yml`, `LICENSE` and this file are maintainer PRs, not tasks.

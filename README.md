@@ -18,7 +18,7 @@ Full guide: [docs/ADOPTING.md](docs/ADOPTING.md) (install, labels, tasks, upgrad
 
 1. Clone this repository at a release and run `contrib init` in a clone of yours: it writes `.contrib-ai.yml`, thin caller workflows pinned to that release, the task form, the PR template and `AGENT.md`. Adapt `.contrib-ai.yml` (category, allowed paths, verifier), commit and push.
 2. `contrib labels`, then `contrib doctor` (with `GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=$(gh auth token)`).
-3. In branch protection, require the `contrib-ai/task` status and your CI.
+3. In branch protection, require the `contrib-ai/task` status and your CI (this repository requires one `ci-ok` gate that covers every check, see [ARCHITECTURE.md](ARCHITECTURE.md#pr-check)).
 4. Create tasks (issues labelled `task`, or `contrib seed <dir>`, see `docs/seed-tasks/`); validate proposals by replacing `task:proposed` with `task`.
 5. To be listed in the catalogue, open a PR adding `owner/name` to `catalogue/repos.json` here.
 
