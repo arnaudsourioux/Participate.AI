@@ -70,10 +70,16 @@ test('PR verdict', () => {
   assert.equal(checkPullRequest(base).ok, true);
   assert.equal(checkPullRequest({ ...base, author: 'bob' }).blocking, true);
   assert.equal(checkPullRequest({ ...base, files: ['.github/workflows/x.yml'] }).blocking, true);
-  // maintainer PR without any block: warning only, never blocked, scope not applied
-  const plain = checkPullRequest({ ...base, body: 'refactor', files: ['.github/x.yml'] });
-  assert.equal(plain.ok, false); assert.equal(plain.blocking, false);
-  assert.equal(checkPullRequest({ ...base, body: 'refactor', config: mergeConfig({ metadata: { mode: 'block' } }) }).blocking, true);
+  // maintainer PR without a Task line: no metadata errors, never blocked, scope not applied (#57)
+  const plain = checkPullRequest({ ...base, body: 'refactor\nAgent: x', files: ['.github/x.yml'] });
+  assert.deepEqual([plain.ok, plain.blocking, plain.errors, plain.warnings], [true, false, [], []]);
+  const blockMode = checkPullRequest({ ...base, body: 'refactor', config: mergeConfig({ metadata: { mode: 'block' } }) });
+  assert.deepEqual([blockMode.ok, blockMode.blocking], [true, false]);
+  // a Task line that is present but invalid keeps its errors
+  const bad = checkPullRequest({ ...base, body: 'Task: abc' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(), /Task must be an issue number/);
+  assert.match(bad.errors.join(), /missing field Contributor/);
 });
 
 test('evidence section (warning only)', () => {
