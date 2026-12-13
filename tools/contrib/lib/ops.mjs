@@ -2,6 +2,7 @@
 import { parse as parseYaml } from 'yaml';
 import { reviewStatus, reviewEntries, currentReviews, staleReview, applyReviewCommand, applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize } from './core.mjs';
 import { loadState, saveState, setClaimedLabel, isBot, isPlatform, openTasks, readConfig } from './github.mjs';
+import { holderReplyDates } from './pr.mjs';
 
 const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
@@ -79,7 +80,7 @@ async function checkStaleReview(gh, repo, pr, state, { now, config, task }) {
   const holder = state.lease.user, days = config.review?.stale_days ?? 7;
   const reviews = await gh.all(`/repos/${repo}/pulls/${pr.number}/reviews`);
   if (!reviews.length) return state;
-  const holderComments = (await gh.all(`/repos/${repo}/issues/${pr.number}/comments`)).filter((c) => c.user?.login === holder).map((c) => c.created_at);
+  const holderComments = holderReplyDates(holder, await gh.all(`/repos/${repo}/issues/${pr.number}/comments`), await gh.all(`/repos/${repo}/pulls/${pr.number}/comments`));
   const r = staleReview({ reviews, headSha: pr.head?.sha, holder, holderComments, now, days, warned: state.staleWarn || null });
   if (r.action === 'warn') {
     await gh.req('POST', `/repos/${repo}/issues/${pr.number}/comments`, { body: `@${holder} changes were requested on this PR and nothing has moved since ${r.since.slice(0, 10)}. Push a fix or reply within 24 h, otherwise task #${task} will be freed for someone else.` });

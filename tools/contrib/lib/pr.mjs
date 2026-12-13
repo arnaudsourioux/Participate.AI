@@ -24,7 +24,7 @@ export async function readReview(gh, repo, number) {
   const threads = new Map();
   for (const c of (await gh.all(`/repos/${repo}/pulls/${number}/comments`)).filter((c) => !isBot(c))) {
     const root = c.in_reply_to_id || c.id;
-    if (!threads.has(root)) threads.set(root, { path: c.path, line: c.line ?? c.original_line ?? null, comments: [] });
+    if (!threads.has(root)) threads.set(root, { thread_id: root, path: c.path, line: c.line ?? c.original_line ?? null, comments: [] });
     threads.get(root).comments.push({ author: c.user.login, at: c.created_at, body: c.body });
   }
   const comments = (await gh.all(`/repos/${repo}/issues/${number}/comments`)).filter((c) => !isBot(c)).map((c) => ({ author: c.user.login, at: c.created_at, body: c.body }));
@@ -70,6 +70,28 @@ const latestFirst = (a, b) => b.created_at.localeCompare(a.created_at) || b.id -
 /** Bot comments from several threads ([comments, where] pairs), newest first; the state comment is left out (its content is the reservation). */
 export const platformComments = (...sources) => sources.flatMap(([comments, where]) => comments.filter((c) => isPlatform(c) && !c.body?.includes(STATE_MARKER)).map((c) => ({ c, where })))
   .sort((a, b) => latestFirst(a.c, b.c)).map(({ c, where }) => ({ on: where, at: c.created_at, body: c.body }));
+
+/** Dates of the holder's replies on a PR, top-level and inline review comments: both reset the stale-review clock. */
+export const holderReplyDates = (holder, ...lists) => lists.flat().filter((c) => c.user?.login === holder).map((c) => c.created_at);
+
+/** Why a reply_review body is refused, or null. Every line is read by parseCommand, so no line may start with "/". */
+export function replyBodyError(body = '') {
+  if (body.trim().length < 1 || body.length > 2000) return 'body must be 1-2000 characters';
+  if (body.split(/\r?\n/).some((l) => l.trim().startsWith('/'))) return 'a line starts with "/": commands go through the dedicated tools (claim_task, release_task, ...)';
+  return null;
+}
+
+/** Answers reviewers as the PR author: a PR comment, or a reply in the inline thread whose root comment id is threadId. */
+export async function replyReview(gh, repo, number, { body, threadId, login }) {
+  const err = replyBodyError(body);
+  if (err) throw new Error(`refused: ${err}`);
+  const pr = await gh.get(`/repos/${repo}/pulls/${number}`);
+  if (pr.user?.login?.toLowerCase() !== login.toLowerCase()) throw new Error(`refused: only the PR author (${pr.user?.login}) can reply with this tool, not ${login}`);
+  const c = threadId
+    ? (await gh.req('POST', `/repos/${repo}/pulls/${number}/comments/${threadId}/replies`, { body })).data
+    : (await gh.req('POST', `/repos/${repo}/issues/${number}/comments`, { body })).data;
+  return { posted: threadId ? 'thread_reply' : 'pr_comment', ...(threadId ? { thread_id: threadId } : {}), id: c.id, url: c.html_url ?? null };
+}
 
 /** Deadline after which a task PR with changes requested and no push or reply frees the task. */
 export function staleDeadline({ reviews, headSha, holder, holderComments, now, days }) {
