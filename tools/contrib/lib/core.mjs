@@ -54,9 +54,10 @@ const fmt = (iso) => iso.replace('T', ' ').slice(0, 16) + ' UTC';
 export function renderState(state) {
   const l = state.lease;
   let status;
-  if (state.pr && l) status = `In review: PR #${state.pr} by @${l.user}.`;
+  if (state.closed) status = state.done ? `Done: PR #${state.done.pr} by @${state.done.user} was merged.` : 'Closed.';
+  else if (state.pr && l) status = `In review: PR #${state.pr} by @${l.user}.`;
   else if (l) status = `Reserved by @${l.user} until ${fmt(l.expiresAt)} (hard limit ${fmt(l.hardLimit)}). Extend with \`/heartbeat\`, give up with \`/release <reason>\`.`;
-  else status = 'Open: comment `/claim` to reserve this task.';
+  else status = 'Open: comment `/claim` to reserve this task (type the whole command; GitHub\'s "/" menu does not list it).';
   const hist = state.history.slice(-5).map((h) => `- ${fmt(h.at)} @${h.user} ${h.event}${h.reason ? ` (${h.reason})` : ''}`).join('\n');
   return `**Task status:** ${status}\n${hist ? `\n<details><summary>History</summary>\n\n${hist}\n</details>\n` : ''}\n<!-- ${STATE_MARKER} ${JSON.stringify(state)} -->`;
 }

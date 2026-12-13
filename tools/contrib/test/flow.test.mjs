@@ -79,6 +79,10 @@ test('PR by holder is linked, frozen, then merged; registry counts it', async ()
   await closedPR(gh, repo, pr, { now: at(120) });
   assert.equal(state(fake, 1).lease, null);
   assert.match(state(fake, 1).history.at(-1).event, /merged PR #12/);
+  assert.match(fake.stateOf(1).body, /Done: PR #12 by @alice was merged/);
+  fake.db.issues.get(1).state = 'open'; // reopened by a maintainer
+  await reconcileIssue(gh, repo, 1, { now: at(130), log: quiet });
+  assert.match(fake.stateOf(1).body, /Open: comment `\/claim`/);
 
   fake.addPull(13, { login: 'maint', body: 'chore', state: 'closed', merged_at: '2026-12-14T13:00:00Z' });
   const reg = await buildRegistry(gh, [repo], { now: at(300) });
