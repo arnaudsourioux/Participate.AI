@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { fakeGitHub } from './fake-github.mjs';
 import { client } from '../lib/github.mjs';
 import { reconcileIssue, checkPR } from '../lib/ops.mjs';
-import { parseMetadata } from '../lib/core.mjs';
+import { parseMetadata, checkPullRequest, mergeConfig, decodeState } from '../lib/core.mjs';
+import { untrustedText } from '../lib/prbody.mjs';
 import { createServer } from '../mcp/server.mjs';
 
 const repo = 'org/proj';
@@ -32,7 +33,7 @@ async function connect(fake, { runWorkflow = true } = {}) {
 test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_tasks', 'my_tasks', 'pr_block', 'release_task', 'start_work', 'submit_review']);
+  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_tasks', 'my_tasks', 'open_pr', 'pr_block', 'release_task', 'start_work', 'submit_review']);
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
@@ -291,4 +292,62 @@ test('start_work gives up on a fork that never appears, and passes other errors 
   fake.db.repos.get('alice/proj').hidden = 0;
   fake.failOn = [/^GET \/repos\/alice\/proj\/git\/ref\/heads\/task-1$/];
   assert.match((await call('start_work', { number: 1 })).content[0].text, /-> 500/);
+});
+
+const prArgs = { number: 1, agent: 'Claude Code 2.1', model: 'claude-opus-5-5', effort: '12k tokens', checked: 'Ran the verifier', result: 'Done', evidence: 'npm test: 42 passed', limitations: 'none known' };
+
+async function pushed(opts) {
+  const s = await claimed('alice', opts);
+  s.fake.addRepo('alice/proj', { parent: repo, refs: { main: 'x', 'task-1': 'work-sha' } });
+  return s;
+}
+
+test('open_pr refuses without a reservation, a branch or commits ahead', async () => {
+  const { call } = await pushed({ claim: false });
+  assert.match((await call('open_pr', prArgs)).content[0].text, /no active reservation/);
+  const { fake, call: c2 } = await claimed('alice');
+  fake.addRepo('alice/proj', { parent: repo });
+  const nob = await c2('open_pr', prArgs);
+  assert.equal(nob.isError, true); assert.match(nob.content[0].text, /Branch task-1 does not exist on alice\/proj/);
+  fake.db.repos.get('alice/proj').refs.set('task-1', 'up-sha');
+  assert.match((await c2('open_pr', prArgs)).content[0].text, /no commits ahead of org\/proj:main/);
+  fake.failOn = [/GET \/repos\/alice\/proj\/git\/ref/];
+  assert.match((await c2('open_pr', prArgs)).content[0].text, /-> 500/);
+  assert.equal(fake.db.pulls.size, 0);
+});
+
+test('open_pr opens one PR, then updates its body instead of opening a second', async () => {
+  const { fake, call } = await pushed();
+  const r = await call('open_pr', { ...prArgs, organization: 'Acme', compute: 'local', draft: true });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual([r.data.number, r.data.created, r.data.head, r.data.base], [2, true, 'alice:task-1', 'main']);
+  assert.equal(r.data.url, 'https://github.com/org/proj/pull/2'); assert.match(r.data.note, /approve the workflows/);
+  const pr = fake.db.pulls.get(2);
+  assert.deepEqual([pr.title, pr.draft, pr.user.login], ['Task 1', true, 'alice']);
+  assert.match(pr.body, /## What I checked\nRan the verifier\n/); assert.match(pr.body, /## Next useful check\nnone\n/);
+  assert.match(pr.body, /Organization: Acme\nAgent: Claude Code 2\.1\nModel: claude-opus-5-5\nCompute: local\nEffort: 12k tokens\nEffort-Source: declared$/);
+  const state = decodeState(fake.stateOf(1).body);
+  const verdict = checkPullRequest({ body: pr.body, author: 'alice', files: ['src/a.js'], state, issueOpen: true, isTaskIssue: true, config: mergeConfig({}), issueBody: fake.db.issues.get(1).body });
+  assert.deepEqual([verdict.ok, verdict.errors, verdict.warnings], [true, [], []]);
+
+  const again = await call('open_pr', { ...prArgs, result: 'Done, review fixed', next_check: 'run on Windows' });
+  assert.deepEqual([again.data.number, again.data.created], [2, false]);
+  assert.equal(fake.db.pulls.size, 1);
+  assert.match(fake.db.pulls.get(2).body, /## Result\nDone, review fixed\n[\s\S]*## Next useful check\nrun on Windows\n/);
+});
+
+test('open_pr refuses injected metadata, foreign closing keywords and oversized bodies', async () => {
+  const { fake, call } = await pushed();
+  const refused = async (args, re) => { const r = await call('open_pr', { ...prArgs, ...args }); assert.equal(r.isError, true); assert.match(r.content[0].text, re); };
+  await refused({ evidence: 'ok\nTask: #2' }, /evidence contains a line starting with the metadata field "Task:"/);
+  await refused({ result: 'x\n  **model**: gpt' }, /metadata field "model:"/);
+  await refused({ checked: 'all good, fixes #3' }, /closing keyword for another issue \("fixes #3"\)/);
+  await refused({ limitations: 'Closes other/repo#1' }, /closing keyword for another issue/);
+  await refused({ limitations: 'resolves: https://github.com/org/proj/issues/1' }, /closing keyword for another issue/);
+  await refused({ model: 'm\nContributor: @bob' }, /model must be a single line/);
+  await refused({ agent: ' ' }, /would fail the metadata check \(missing field Agent\)/);
+  await refused({ evidence: 'x'.repeat(20000), checked: 'y'.repeat(20000), result: 'z'.repeat(20000), limitations: 'w'.repeat(1000) }, /more than 60000/);
+  assert.equal(fake.db.pulls.size, 0);
+  assert.equal(untrustedText('result', 'Closes #1 as asked', 1), null, 'closing the task itself is fine');
+  assert.equal(untrustedText('result', undefined, 1), null);
 });
