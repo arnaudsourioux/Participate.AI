@@ -1,6 +1,6 @@
 // Operations that combine core logic with GitHub calls. Used by the CLI and the workflows.
 import { parse as parseYaml } from 'yaml';
-import { staleReview, applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize, decodeState } from './core.mjs';
+import { staleReview, applyReviewCommand, applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize, decodeState } from './core.mjs';
 import { loadState, saveState, setClaimedLabel, isBot, isPlatform, openTasks, readConfig } from './github.mjs';
 
 const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -37,6 +37,14 @@ export async function reconcileIssue(gh, repo, number, { now = new Date(), confi
     state = { ...state, last: c.id };
     if (!cmd) continue;
     if (issue.state !== 'open') { await reply(gh, repo, number, c, false, 'task is closed'); continue; }
+    if (['claim-review', 'review', 'release-review'].includes(cmd.cmd)) {
+      const facts = await reviewFacts(gh, repo, state, c.user.login, cmd.cmd === 'claim-review');
+      const r = applyReviewCommand(state, cmd, { actor: c.user.login, now, config, ...facts });
+      state = r.state;
+      log(`#${number} ${c.user.login} ${cmd.cmd}: ${r.ok ? 'ok' : 'refused'} (${r.message})`);
+      await reply(gh, repo, number, c, r.ok, r.message);
+      continue;
+    }
     if (cmd.cmd === 'claim') counts ||= await leaseCounts(gh, repo, now, number);
     const r = applyCommand(state, cmd, { actor: c.user.login, now, config, activeCount: counts?.[c.user.login] || 0, isMaintainer: MAINTAINER.has(c.author_association) });
     state = r.state;
@@ -77,6 +85,17 @@ async function checkStaleReview(gh, repo, pr, state, { now, config, task }) {
     return { ...rest, lease: null, pr: null, history: [...state.history, { at: now.toISOString(), user: holder, event: `released, PR #${pr.number} stalled after review`, reason: 'out_of_time' }].slice(-20) };
   }
   return state;
+}
+
+/** PR author and organization, and the actor's merged PR count (only for /claim-review). */
+async function reviewFacts(gh, repo, state, actor, needMerged) {
+  const pr = state.pr ? await gh.get(`/repos/${repo}/pulls/${state.pr}`).catch(() => null) : null;
+  const facts = { prAuthor: pr?.user?.login || null, prOrganization: pr ? parseMetadata(pr.body || '').fields.Organization || null : null, mergedCount: 0 };
+  if (pr && needMerged) {
+    const q = encodeURIComponent(`repo:${repo} is:pr is:merged author:${actor}`);
+    facts.mergedCount = (await gh.get(`/search/issues?q=${q}&per_page=1`).catch(() => null))?.total_count || 0;
+  }
+  return facts;
 }
 
 async function reply(gh, repo, number, comment, ok, message) {

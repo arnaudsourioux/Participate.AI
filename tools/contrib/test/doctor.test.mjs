@@ -24,7 +24,8 @@ test('validateConfig: each kind of error is reported', () => {
   assert.deepEqual(validateConfig(null), ['config must be a YAML mapping']);
   assert.deepEqual(validateConfig(['a']), ['config must be a YAML mapping']);
   assert.deepEqual(validateConfig({ lease: 5 }), ['lease must be a mapping']);
-  assert.deepEqual(validateConfig({ review: { stale_days: 3 } }), []);
+  assert.deepEqual(validateConfig({ review: { stale_days: 3, peer_reviews: 2, review_minutes: 60, min_merged_prs: 0 } }), []);
+  assert.deepEqual(validateConfig({ review: { peer_reviews: 1.5, min_merged_prs: -1, review_minutes: 0 } }), ['review.peer_reviews must be a non-negative integer', 'review.min_merged_prs must be a non-negative integer', 'review.review_minutes must be a positive number']);
 });
 
 const gh = (fake) => client({ token: 'x', fetchImpl: fake.fetch });
