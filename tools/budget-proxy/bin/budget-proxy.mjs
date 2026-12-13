@@ -8,10 +8,14 @@
 //   BUDGET_UPSTREAM_KEY_FILE    file holding the real provider key (or BUDGET_UPSTREAM_KEY)
 //   BUDGET_UPSTREAM_URL     default https://api.anthropic.com
 //   BUDGET_PORT             default 8787
+//   BUDGET_CLIENT_TOKEN_FILE  file holding the local token agents must send; if unset, a new random token
+//                           is written to <BUDGET_DIR>/client-token (mode 0600) at each start
 // Options:
 //   --accept-breach         reopen a ledger blocked by an actual cost above its reservation, after operator review.
 //                           A flag, not an environment variable, so it cannot stay set by accident.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { openLedger } from '../lib/ledger.mjs';
 import { loadPriceTable } from '../lib/prices.mjs';
 import { createProxy } from '../lib/server.mjs';
@@ -48,8 +52,19 @@ if (s.state === 'breached') {
   console.error('budget-proxy: --accept-breach ignored: ledger is not breached, nothing written');
 }
 if (s.state !== 'ok') die(`ledger ${s.state}: ${s.reason || 'operator review needed'}`);
+let clientToken;
+if (env.BUDGET_CLIENT_TOKEN_FILE) {
+  clientToken = fs.readFileSync(env.BUDGET_CLIENT_TOKEN_FILE, 'utf8').trim();
+  if (!clientToken) die('BUDGET_CLIENT_TOKEN_FILE is empty');
+} else {
+  clientToken = crypto.randomBytes(32).toString('base64url');
+  const file = path.join(dir, 'client-token');
+  // Remove first: writeFileSync's mode only applies to a new file, an old one could keep looser permissions.
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, clientToken + '\n', { mode: 0o600, flag: 'wx' });
+}
 const port = Number(env.BUDGET_PORT || 8787);
-const server = createProxy({ ledger, table: prices.table, apiKey, upstream: env.BUDGET_UPSTREAM_URL, log: (m) => console.error(`budget-proxy: ${m}`) });
+const server = createProxy({ ledger, table: prices.table, apiKey, clientToken, upstream: env.BUDGET_UPSTREAM_URL, log: (m) => console.error(`budget-proxy: ${m}`) });
 // BUDGET_PORT=0 picks a free port: print the one actually bound.
 server.listen(port, '127.0.0.1', () => console.error(`budget-proxy: http://127.0.0.1:${server.address().port}, cap ${s.cap_usd} USD, remaining ${s.remaining_usd} USD`));
 // On SIGINT/SIGTERM, let running requests settle their reservations, then close the journal. A second signal kills.

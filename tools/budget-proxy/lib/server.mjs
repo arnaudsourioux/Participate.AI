@@ -15,6 +15,13 @@ function sendError(res, status, type, message) {
   res.end(JSON.stringify({ type: 'error', error: { type, message } }));
 }
 
+/** Token sent by the agent, as `x-api-key` or `Authorization: Bearer`; null when neither is present. */
+function clientTokenOf(req) {
+  if (typeof req.headers['x-api-key'] === 'string') return req.headers['x-api-key'];
+  const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+  return m ? m[1] : null;
+}
+
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -61,11 +68,21 @@ function sseUsageTracker() {
  * @param {object} o.ledger   from openLedger()
  * @param {object} o.table    from loadPriceTable().table
  * @param {string} o.apiKey   real provider key (never sent back, never logged)
+ * @param {string} o.clientToken local secret every request must carry (never forwarded, never logged)
  * @param {string} [o.upstream] base URL, default https://api.anthropic.com
  * @param {(msg: string) => void} [o.log]
  */
-export function createProxy({ ledger, table, apiKey, upstream = 'https://api.anthropic.com', log = () => {} }) {
+export function createProxy({ ledger, table, apiKey, clientToken, upstream = 'https://api.anthropic.com', log = () => {} }) {
   if (!apiKey) throw new Error('no upstream API key');
+  if (!clientToken) throw new Error('no client token');
+  const expected = Buffer.from(clientToken, 'utf8');
+  // Constant-time on content; the length check may leak the length, which is not secret (43 characters by default).
+  const authorized = (req) => {
+    const t = clientTokenOf(req);
+    if (t === null) return false;
+    const got = Buffer.from(t, 'utf8');
+    return got.length === expected.length && crypto.timingSafeEqual(got, expected);
+  };
   const base = upstream.replace(/\/+$/, '');
 
   async function forward(req, body) {
@@ -147,6 +164,8 @@ export function createProxy({ ledger, table, apiKey, upstream = 'https://api.ant
     req.abort = new AbortController();
     const path = req.url.split('?')[0];
     try {
+      // Checked before routing and before reading the body: an unauthenticated request reserves nothing.
+      if (!authorized(req)) return sendError(res, 401, 'authentication_error', 'budget proxy: missing or invalid client token');
       if (req.method === 'GET' && path === '/budget') {
         res.writeHead(200, { 'content-type': 'application/json' });
         const { reason, ...s } = ledger.status();
