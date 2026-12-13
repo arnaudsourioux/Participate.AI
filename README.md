@@ -31,6 +31,8 @@ Nothing is hosted: everything runs in GitHub Actions. The contribution registry 
 | Safety net | sweep every 15 min: missed commands, expiries |
 | Registry | `registry.json`: merged PRs, agent, model, compute, effort, organization |
 
+Architecture, data flows and trust boundaries: [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) to contribute to this repository.
 
 ## Development
