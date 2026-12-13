@@ -8,7 +8,4 @@ on:
 permissions: {}
 jobs:
   record:
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    steps:
-      - run: echo "PR event recorded; contrib-ai PR check runs next."
+    uses: ./.github/workflows/reusable-pr.yml
