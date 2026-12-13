@@ -13,7 +13,7 @@ Rules enforced by the ledger:
 - A reservation that would bring `spent + reserved` above the cap is refused.
 - A reservation left open by a crash counts as fully spent on restart.
 - A corrupt or partial journal, a changed cap or a write error refuses every new reservation.
-- An actual cost above its reservation blocks the ledger until an operator reopens it with `acceptBreach: true`.
+- An actual cost above its reservation blocks the ledger until an operator reopens it with `--accept-breach` (see below).
 - One proxy per journal directory: opening the ledger creates `journal.lock` (pid and start time) and a second proxy on the same `BUDGET_DIR` refuses to start, so two processes cannot each spend the full cap. The lock is removed on a clean stop (SIGINT, SIGTERM, start-up refusal).
 - A stale lock (after `kill -9`, a crash or a power loss) is never removed automatically. Check that no proxy runs (the pid in `journal.lock`, e.g. `ps -p <pid>`), then delete the file: `rm <BUDGET_DIR>/journal.lock`. Reservations left open count as spent on the next start.
 
@@ -29,6 +29,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=unused claude
 ```
 
 - The proxy holds the real key; the agent only gets a placeholder. Requests are forwarded with the real key, which is never logged or returned.
+- `--accept-breach`: when an actual cost exceeded its reservation (usually a wrong or stale price table), the proxy refuses to start and prints spent, reserved and cap. Check the journal (`BUDGET_DIR/journal.jsonl`) and the price table, fix the table, then start once with `--accept-breach`: one `ack` entry is written and the ledger works again. On a healthy ledger the flag writes nothing. It is a command-line flag, not an environment variable, so it cannot stay set by accident; unknown options are refused.
 - Only `POST /v1/messages` (streaming or not) and `POST /v1/messages/count_tokens` are forwarded; other routes get 403. `GET /budget` returns cap, spent, reserved, remaining and state.
 - A request is refused with 400 when its worst case cannot be bounded (unknown model, missing `max_tokens`, server tools such as web search), and with 402 when its worst case does not fit in the remaining budget.
 - After the response, the reservation is replaced by the cost computed from `usage`. Upstream errors, missing or malformed usage, cut streams and client disconnects keep the full reservation as spent.

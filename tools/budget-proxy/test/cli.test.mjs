@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { signPriceTable } from '../lib/prices.mjs';
+import { openLedger } from '../lib/ledger.mjs';
 import { startFakeUpstream } from './fake-upstream.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -27,9 +28,9 @@ before(async () => { up = await startFakeUpstream(); });
 after(async () => { await up.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 /** Start the proxy; resolves on its "listening" line with { url, stop() }, or on exit with { code, stderr }. */
-function start(env) {
+function start(env, args = []) {
   const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('BUDGET_')));
-  const child = spawn(process.execPath, [BIN], { env: { ...base, BUDGET_PORT: '0', ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [BIN, ...args], { env: { ...base, BUDGET_PORT: '0', ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   const exited = new Promise((ok) => child.on('exit', (code, signal) => ok({ code, signal, stderr })));
   return new Promise((resolve) => {
@@ -55,9 +56,10 @@ test('refuses to start without a valid configuration', async () => {
     [{ BUDGET_PRICES_MAX_AGE_DAYS: '-1' }, /maximum price table age/],
     [{ BUDGET_UPSTREAM_KEY_FILE: '' }, /BUDGET_UPSTREAM_KEY_FILE or BUDGET_UPSTREAM_KEY is required/],
     [{ BUDGET_DIR: badLedger }, /ledger failed: journal unreadable/],
+    [{}, /unknown option --accept-breach=yes/, ['--accept-breach=yes']],
   ];
-  for (const [env, re] of cases) {
-    const r = await start(good(env));
+  for (const [env, re, args] of cases) {
+    const r = await start(good(env), args);
     assert.equal(r.code, 1, JSON.stringify(env));
     assert.match(r.stderr, re);
     assert.ok(!r.stderr.includes('sk-real-secret'));
@@ -95,4 +97,33 @@ test('serves, bills a call, stops cleanly on SIGTERM and resumes from the journa
   assert.equal(capChanged.code, 1);
   assert.match(capChanged.stderr, /cap changed/);
   assert.ok(!fs.existsSync(path.join(env.BUDGET_DIR, 'journal.lock')), 'a proxy that refuses to start releases its lock');
+});
+
+test('--accept-breach reopens a breached ledger once and is a no-op on a healthy one', async () => {
+  const env = good({ BUDGET_DIR: path.join(dir, 'breach') });
+  const journal = path.join(env.BUDGET_DIR, 'journal.jsonl');
+  const acks = () => fs.readFileSync(journal, 'utf8').split('\n').filter((l) => l && JSON.parse(l).t === 'ack').length;
+  const l = openLedger({ dir: env.BUDGET_DIR, capUsd: 1 });
+  assert.ok(l.reserve('a', 0.1).ok);
+  assert.equal(l.settle('a', 0.2).breached, true);
+  l.close();
+
+  const blocked = await start(env);
+  assert.equal(blocked.code, 1);
+  assert.match(blocked.stderr, /ledger breached: .*spent 0\.2 USD, reserved 0 USD, cap 1 USD.*rerun with --accept-breach/);
+  assert.equal(acks(), 0, 'nothing written without the flag');
+
+  const p = await start(env, ['--accept-breach']);
+  assert.ok(p.url, p.stderr);
+  assert.match(p.stderr(), /breach acknowledged by operator/);
+  assert.equal((await (await fetch(`${p.url}/budget`)).json()).state, 'ok');
+  await p.stop();
+  assert.equal(acks(), 1, 'one ack entry');
+
+  const before = fs.readFileSync(journal, 'utf8');
+  const healthy = await start(env, ['--accept-breach']);
+  assert.ok(healthy.url, healthy.stderr);
+  assert.match(healthy.stderr(), /--accept-breach ignored: ledger is not breached, nothing written/);
+  await healthy.stop();
+  assert.equal(fs.readFileSync(journal, 'utf8'), before, 'healthy ledger: journal unchanged');
 });
