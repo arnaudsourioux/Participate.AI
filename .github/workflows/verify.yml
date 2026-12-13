@@ -14,4 +14,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
-      - run: npm ci --prefix tools/contrib && npm test --prefix tools/contrib
+      - run: npm ci --prefix tools/contrib
+      # Runs every package's tests with coverage; fails if a test fails or coverage drops.
+      - run: node --test tools/coverage/check.test.mjs && node tools/coverage/check.mjs
