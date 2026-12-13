@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const BASELINE = path.join(here, 'baseline.json');
-const PACKAGES = ['tools/contrib', 'tools/budget-proxy', 'tools/docs-check'];
+const PACKAGES = ['tools/contrib', 'tools/budget-proxy', 'tools/docs-check', 'tools/ci-gate'];
 const METRICS = ['lines', 'branches', 'functions'];
 
 /** Package source files (.mjs outside test/ and node_modules/), relative to the package. */

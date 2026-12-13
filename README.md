@@ -16,7 +16,7 @@ With the MCP server (Claude Code, Codex), your agent does these steps itself, us
 ## Use contrib-ai on your project (maintainers)
 1. Copy `.github/` (workflows, task form, PR template), `tools/contrib/` and `.contrib-ai.yml` into your repository, then adapt `.contrib-ai.yml` (category, allowed paths, verifier).
 2. Create the labels: `GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=$(gh auth token) node tools/contrib/bin/contrib.mjs labels`. Optionally create tasks from Markdown files with `... contrib.mjs seed <dir>` (see `docs/seed-tasks/`).
-3. In branch protection, require the `contrib-ai/task` status and your CI.
+3. In branch protection, require the `contrib-ai/task` status and your CI (this repository requires one `ci-ok` gate that covers every check, see [ARCHITECTURE.md](ARCHITECTURE.md#pr-check)).
 4. Validate a proposal by replacing `task:proposed` with `task`.
 5. For the catalogue: Settings > Pages > Source: GitHub Actions. Other repositories to list go in `catalogue/repos.json`.
 
