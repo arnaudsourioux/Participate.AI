@@ -3,7 +3,7 @@ import http from 'node:http';
 
 export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
   let nextId = 1000;
-  const db = { reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
+  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
 
   const api = {
@@ -21,6 +21,13 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       db.pulls.set(number, pr); db.files.set(number, files);
       return pr;
     },
+    /** Another repository (e.g. a fork): `parent` is the upstream full name. Refs map branch -> sha. */
+    addRepo(fullName, { parent = null, refs = { main: 'base-sha' }, hidden = 0 } = {}) {
+      const [owner] = fullName.split('/');
+      db.repos.set(fullName, { full_name: fullName, owner: { login: owner }, default_branch: 'main', clone_url: `https://github.com/${fullName}.git`, html_url: `https://github.com/${fullName}`,
+        ...(parent ? { fork: true, parent: { full_name: parent } } : {}), refs: new Map(Object.entries(refs)), hidden });
+      return db.repos.get(fullName);
+    },
     stateOf(number) { return db.comments.find((c) => c.issue === number && c.user.login === 'github-actions[bot]' && c.body.includes('contrib-ai:state')); },
   };
 
@@ -32,6 +39,25 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     const u = new URL(url); const p = u.pathname.replace(`/repos/${repo}`, ''); const b = body ? JSON.parse(body) : null;
     if (api.failOn.some((re) => re.test(`${method} ${p}`))) return json({ message: 'fake: injected failure' }, 500);
     let m;
+    if ((m = u.pathname.match(/^\/repos\/([^/]+\/[^/]+)(\/forks|\/git\/refs|\/git\/ref\/heads\/.+)?$/)) && db.repos.has(m[1])) {
+      const r = db.repos.get(m[1]), [, , sub = ''] = m;
+      const pub = () => { const { refs, hidden, ...rest } = r; return rest; };
+      if (method === 'GET' && !sub) { if (r.hidden > 0) { r.hidden--; return json({ message: 'Not Found' }, 404); } return json(pub()); }
+      if (method === 'POST' && sub === '/forks') {
+        if (api.forkError) return json({ message: 'Resource not accessible by personal access token' }, api.forkError);
+        const login = api.actor?.login || 'anonymous';
+        const existing = [...db.repos.values()].find((x) => x.parent?.full_name === m[1] && x.owner.login === login);
+        const f = api.forkResult || existing || api.addRepo(`${login}/${m[1].split('/')[1]}`, { parent: m[1], refs: { main: 'old-sha' }, hidden: api.forkDelay || 0 });
+        const { refs, hidden, ...rest } = f;
+        return json(rest, 202);
+      }
+      if (method === 'GET' && sub.startsWith('/git/ref/heads/')) { const sha = r.refs.get(sub.slice(15)); return sha ? json({ ref: `refs/heads/${sub.slice(15)}`, object: { sha } }) : json({ message: 'Not Found' }, 404); }
+      if (method === 'POST' && sub === '/git/refs') {
+        if (api.refError) return json({ message: 'Resource not accessible by personal access token' }, api.refError);
+        if (r.refs.has(b.ref.slice(11))) return json({ message: 'Reference already exists' }, 422);
+        r.refs.set(b.ref.slice(11), b.sha); return json({ ref: b.ref, object: { sha: b.sha } }, 201);
+      }
+    }
     if (method === 'GET' && p === '/search/issues') {
       const author = (u.searchParams.get('q').match(/author:(\S+)/) || [])[1];
       return json({ total_count: [...db.pulls.values()].filter((x) => x.merged_at && x.user.login === author).length, items: [] });
