@@ -1,0 +1,14 @@
+# contrib-ai project configuration (format v0, Apache 2.0)
+category: open-source          # open-source | civic | general-interest | research
+lease:
+  minutes: 120                 # initial reservation
+  extend_minutes: 120          # each /heartbeat
+  max_hours: 12                # hard limit per reservation
+  max_active: 3                # tasks held at once per account
+metadata:
+  mode: warn                   # warn = flag PRs without the block, block = fail the status
+paths:
+  allow: ["**"]                # default scope; a task can narrow it ("Allowed paths")
+  deny: [".github/**", ".contrib-ai.yml", "LICENSE"]
+verifier: "npm ci --prefix tools/contrib && npm test --prefix tools/contrib"
+auto_merge: false              # not implemented yet

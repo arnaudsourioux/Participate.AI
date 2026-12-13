@@ -1,0 +1,157 @@
+// Operations that combine core logic with GitHub calls. Used by the CLI and the workflows.
+import { parse as parseYaml } from 'yaml';
+import { applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize, decodeState } from './core.mjs';
+import { loadState, saveState, setClaimedLabel, isBot, isPlatform, openTasks, readConfig } from './github.mjs';
+
+const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+export async function getConfig(gh, repo, ref) {
+  const raw = await readConfig(gh, repo, ref);
+  return mergeConfig(raw ? parseYaml(raw) : {});
+}
+
+/** Active leases per user on task issues other than `except`. Read once per run. */
+async function leaseCounts(gh, repo, now, except) {
+  const issues = await gh.all(`/repos/${repo}/issues?state=open&labels=${encodeURIComponent(LABEL_CLAIMED)}`);
+  const counts = {};
+  for (const i of issues) {
+    if (i.number === except || i.pull_request) continue;
+    const { state } = await loadState(gh, repo, i.number);
+    if (state.lease && (state.pr || isActive(state.lease, now))) counts[state.lease.user] = (counts[state.lease.user] || 0) + 1;
+  }
+  return counts;
+}
+
+/** Process unhandled commands on one task issue, then expire. Idempotent. */
+export async function reconcileIssue(gh, repo, number, { now = new Date(), config, log = console.log } = {}) {
+  const issue = await gh.get(`/repos/${repo}/issues/${number}`);
+  if (issue.pull_request || !issue.labels.some((l) => l.name === LABEL_TASK)) return { skipped: 'not a task issue' };
+  config ||= await getConfig(gh, repo);
+  const { comments, stateComment, state: initial } = await loadState(gh, repo, number);
+  let state = initial, counts = null;
+  const before = JSON.stringify(state);
+
+  for (const c of comments) {
+    if (c.id <= state.last || isBot(c)) continue;
+    const cmd = parseCommand(c.body);
+    state = { ...state, last: c.id };
+    if (!cmd) continue;
+    if (issue.state !== 'open') { await reply(gh, repo, number, c, false, 'task is closed'); continue; }
+    if (cmd.cmd === 'claim') counts ||= await leaseCounts(gh, repo, now, number);
+    const r = applyCommand(state, cmd, { actor: c.user.login, now, config, activeCount: counts?.[c.user.login] || 0, isMaintainer: MAINTAINER.has(c.author_association) });
+    state = r.state;
+    log(`#${number} ${c.user.login} ${cmd.cmd}: ${r.ok ? 'ok' : 'refused'} (${r.message})`);
+    await reply(gh, repo, number, c, r.ok, r.message);
+  }
+  if (issue.state !== 'open' && state.lease) state = { ...state, lease: null, pr: null };
+  // A missed "closed" PR event would freeze the task forever: check the linked PR is still open.
+  if (state.pr) {
+    const pr = await gh.get(`/repos/${repo}/pulls/${state.pr}`).catch(() => null);
+    if (pr && pr.state !== 'open') {
+      const event = pr.merged_at ? `merged PR #${pr.number}` : `PR #${pr.number} closed without merge`;
+      state = { ...state, lease: null, pr: null, history: [...state.history, { at: now.toISOString(), user: pr.user?.login || 'unknown', event }].slice(-20) };
+    }
+  }
+  state = expire(state, now).state;
+
+  if (JSON.stringify(state) !== before || !stateComment) await saveState(gh, repo, number, stateComment, state);
+  await setClaimedLabel(gh, repo, number, !!state.lease, issue.labels);
+  return { state };
+}
+
+async function reply(gh, repo, number, comment, ok, message) {
+  await gh.req('POST', `/repos/${repo}/issues/comments/${comment.id}/reactions`, { content: ok ? '+1' : '-1' }).catch(() => {});
+  if (!ok) await gh.req('POST', `/repos/${repo}/issues/${number}/comments`, { body: `@${comment.user.login} refused: ${message}.` });
+}
+
+/** Check one PR: commit status, feedback comment, link PR to its task. */
+export async function checkPR(gh, repo, pr, { now = new Date(), config } = {}) {
+  config ||= await getConfig(gh, repo);
+  const author = pr.user.login;
+  const files = (await gh.all(`/repos/${repo}/pulls/${pr.number}/files`)).flatMap((f) => [f.filename, f.previous_filename].filter(Boolean));
+  const body = pr.body || '';
+  const taskNo = parseMetadata(body).task;
+  let state = null, task = null, ctx = null;
+  if (taskNo) {
+    task = await gh.get(`/repos/${repo}/issues/${taskNo}`).catch(() => null);
+    if (task && !task.pull_request) { ctx = await loadState(gh, repo, task.number); state = ctx.state; }
+  }
+  const verdict = checkPullRequest({
+    body, author, files, state, config,
+    issueOpen: task?.state === 'open', isTaskIssue: !!task && !task.pull_request && task.labels.some((l) => l.name === LABEL_TASK), issueBody: task?.body || '',
+  });
+
+  // Commit status (maintainers can make it required).
+  const description = verdict.ok ? (verdict.meta.task ? `Task #${verdict.meta.task} OK` : 'No task linked') : verdict.errors[0].slice(0, 130);
+  await gh.req('POST', `/repos/${repo}/statuses/${pr.head.sha}`, { state: verdict.blocking ? 'failure' : 'success', context: 'contrib-ai/task', description });
+
+  // One feedback comment, updated in place.
+  const comments = await gh.all(`/repos/${repo}/issues/${pr.number}/comments`);
+  const mine = comments.find((c) => isPlatform(c) && c.body?.includes(CHECK_MARKER));
+  const issues = [...verdict.errors, ...verdict.warnings];
+  const text = issues.length
+    ? `**contrib-ai check: ${verdict.blocking ? 'blocking' : 'warning'}**\n\n${issues.map((e) => `- ${e}`).join('\n')}\n\nSee AGENT.md for the expected PR body.\n<!-- ${CHECK_MARKER} -->`
+    : `**contrib-ai check: OK** (task #${verdict.meta.task}, agent ${verdict.meta.fields.Agent}, model ${verdict.meta.fields.Model}).\n<!-- ${CHECK_MARKER} -->`;
+  if (issues.length || verdict.meta.task) {
+    if (mine) { if (mine.body !== text) await gh.req('PATCH', `/repos/${repo}/issues/comments/${mine.id}`, { body: text }); }
+    else await gh.req('POST', `/repos/${repo}/issues/${pr.number}/comments`, { body: text });
+  }
+
+  // Link: a valid PR from the holder freezes the lease until the PR is closed.
+  if (ctx && !verdict.blocking && state.lease?.user === author && state.pr !== pr.number && pr.state === 'open') {
+    const next = { ...state, pr: pr.number, history: [...state.history, { at: now.toISOString(), user: author, event: `opened PR #${pr.number}` }].slice(-20) };
+    await saveState(gh, repo, task.number, ctx.stateComment, next);
+  }
+  return verdict;
+}
+
+/** PR closed: merged -> task done; not merged -> task released. */
+export async function closedPR(gh, repo, pr, { now = new Date() } = {}) {
+  const meta = parseMetadata(pr.body || '');
+  if (!meta.task) return;
+  const ctx = await loadState(gh, repo, meta.task).catch(() => null);
+  if (!ctx || ctx.state.pr !== pr.number) return;
+  const event = pr.merged_at ? `merged PR #${pr.number}` : `PR #${pr.number} closed without merge`;
+  const state = { ...ctx.state, lease: null, pr: null, history: [...ctx.state.history, { at: now.toISOString(), user: pr.user.login, event }].slice(-20) };
+  await saveState(gh, repo, meta.task, ctx.stateComment, state);
+  const issue = await gh.get(`/repos/${repo}/issues/${meta.task}`);
+  await setClaimedLabel(gh, repo, meta.task, false, issue.labels);
+}
+
+/** Periodic safety net: commands missed by cancelled runs, expiries, PR links. */
+export async function sweep(gh, repo, { now = new Date(), log = console.log } = {}) {
+  const config = await getConfig(gh, repo);
+  for (const i of await openTasks(gh, repo)) await reconcileIssue(gh, repo, i.number, { now, config, log });
+  for (const pr of await gh.all(`/repos/${repo}/pulls?state=open`)) {
+    if (/^\s*Task:/im.test(pr.body || '')) await checkPR(gh, repo, pr, { now, config });
+  }
+}
+
+/** Registry of merged PRs for a list of repos. */
+export async function buildRegistry(gh, repos, { now = new Date() } = {}) {
+  const entries = [];
+  for (const repo of repos) {
+    const prs = await gh.all(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc`);
+    for (const pr of prs) if (pr.merged_at) entries.push(registryEntry(repo, pr));
+  }
+  entries.sort((a, b) => b.merged_at.localeCompare(a.merged_at));
+  const stats = Object.fromEntries(summarize(entries, now).map((s) => [s.repo, s]));
+  const projects = [];
+  for (const repo of repos) {
+    const info = await gh.get(`/repos/${repo}`);
+    const config = await getConfig(gh, repo);
+    const open = (await openTasks(gh, repo)).filter((i) => !i.labels.some((l) => l.name === LABEL_CLAIMED)).length;
+    projects.push({
+      repo, url: info.html_url, description: info.description, license: info.license?.spdx_id || null,
+      language: info.language, category: config.category, created_at: info.created_at, open_tasks: open,
+      ...(stats[repo] || { merged: 0, via_platform: 0, via_platform_ratio: 0, contributors: 0, contributors_30d: 0, organizations: [], first_contribution: null }),
+    });
+  }
+  return { generated_at: now.toISOString(), projects, contributions: entries };
+}
+
+export async function taskStateOf(gh, repo, number) {
+  const { state } = await loadState(gh, repo, number);
+  return state;
+}
+export { decodeState };

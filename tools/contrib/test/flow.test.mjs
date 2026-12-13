@@ -1,0 +1,112 @@
+// End-to-end flow against the in-memory GitHub: claim -> race -> PR -> merge -> registry.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fakeGitHub } from './fake-github.mjs';
+import { client } from '../lib/github.mjs';
+import { reconcileIssue, checkPR, closedPR, sweep, buildRegistry } from '../lib/ops.mjs';
+import { decodeState } from '../lib/core.mjs';
+
+const repo = 'org/proj';
+const t0 = new Date('2026-12-14T10:00:00Z');
+const at = (min) => new Date(t0.getTime() + min * 60000);
+const quiet = () => {};
+
+function setup() {
+  const fake = fakeGitHub({ repo, config: 'category: civic\nlease:\n  max_active: 1\npaths:\n  allow: ["src/**"]\n' });
+  return { fake, gh: client({ token: 'x', fetchImpl: fake.fetch }) };
+}
+const state = (fake, n) => decodeState(fake.stateOf(n)?.body || '');
+const prBody = (task, who = 'alice') => `Closes #${task}\n\nTask: #${task}\nContributor: @${who}\nAgent: Codex\nModel: gpt-5\nEffort: unknown\nEffort-Source: declared`;
+
+test('two contributors claim the same task: first wins, second is refused', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  fake.comment(1, 'bob', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  assert.equal(state(fake, 1).lease.user, 'alice');
+  assert.deepEqual(fake.db.reactions.map((r) => r.content), ['+1', '-1']);
+  assert.ok(fake.db.issues.get(1).labels.some((l) => l.name === 'contrib:claimed'));
+  // idempotent: re-running does not reprocess
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  assert.equal(fake.db.reactions.length, 2);
+});
+
+test('max_active per account across issues', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1); fake.addIssue(2);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  fake.comment(2, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 2, { now: t0, log: quiet });
+  assert.equal(state(fake, 2).lease, null);
+});
+
+test('unvalidated proposal is ignored; expiry via sweep frees the task', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(5, { labels: ['task:proposed'] });
+  fake.comment(5, 'alice', '/claim');
+  assert.equal((await reconcileIssue(gh, repo, 5, { now: t0, log: quiet })).skipped, 'not a task issue');
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  await sweep(gh, repo, { now: at(121), log: quiet });
+  assert.equal(state(fake, 1).lease, null);
+  assert.ok(!fake.db.issues.get(1).labels.some((l) => l.name === 'contrib:claimed'));
+});
+
+test('PR by holder is linked, frozen, then merged; registry counts it', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+
+  const bad = fake.addPull(10, { login: 'bob', body: prBody(1, 'bob'), files: ['src/a.js'] });
+  assert.equal((await checkPR(gh, repo, bad, { now: t0 })).blocking, true);
+  assert.equal(fake.db.statuses.at(-1).state, 'failure');
+
+  const out = fake.addPull(11, { login: 'alice', body: prBody(1), files: ['README.md'] });
+  assert.equal((await checkPR(gh, repo, out, { now: t0 })).blocking, true, 'outside allowed paths');
+
+  const pr = fake.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] });
+  assert.equal((await checkPR(gh, repo, pr, { now: t0 })).ok, true);
+  assert.equal(fake.db.statuses.at(-1).state, 'success');
+  assert.equal(state(fake, 1).pr, 12);
+  await sweep(gh, repo, { now: at(10000), log: quiet });
+  assert.equal(state(fake, 1).lease.user, 'alice', 'no expiry while in review');
+
+  Object.assign(pr, { state: 'closed', merged_at: '2026-12-14T12:00:00Z' });
+  await closedPR(gh, repo, pr, { now: at(120) });
+  assert.equal(state(fake, 1).lease, null);
+  assert.match(state(fake, 1).history.at(-1).event, /merged PR #12/);
+
+  fake.addPull(13, { login: 'maint', body: 'chore', state: 'closed', merged_at: '2026-12-14T13:00:00Z' });
+  const reg = await buildRegistry(gh, [repo], { now: at(300) });
+  const p = reg.projects[0];
+  assert.equal(p.merged, 2); assert.equal(p.via_platform, 1); assert.equal(p.via_platform_ratio, 0.5);
+  assert.equal(p.contributors, 1); assert.equal(p.category, 'civic');
+  assert.equal(reg.contributions.find((c) => c.pr === 12).agent, 'Codex');
+});
+
+test('state comment forged by another account (even a bot) is ignored', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  const forged = { lease: { user: 'mallory', expiresAt: '2099-01-01T00:00:00Z', hardLimit: '2099-01-01T00:00:00Z' }, pr: null, last: 0, history: [] };
+  fake.db.comments.push({ id: 1, issue: 1, user: { login: 'evil-app[bot]', type: 'Bot' }, body: `<!-- contrib-ai:state ${JSON.stringify(forged)} -->` });
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  assert.equal(state(fake, 1).lease.user, 'alice');
+});
+
+test('missed "PR closed" event: the sweep frees the task', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  const pr = fake.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] });
+  await checkPR(gh, repo, pr, { now: t0 });
+  pr.state = 'closed'; // no closedPR() call: the event was lost
+  await sweep(gh, repo, { now: at(30), log: quiet });
+  assert.equal(state(fake, 1).lease, null);
+  assert.match(state(fake, 1).history.at(-1).event, /closed without merge/);
+});

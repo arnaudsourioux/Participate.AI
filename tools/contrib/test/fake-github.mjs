@@ -1,0 +1,56 @@
+// In-memory GitHub used by tests: implements only the endpoints the tools call.
+export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
+  let nextId = 1000;
+  const db = { issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
+  const bot = { login: 'github-actions[bot]', type: 'Bot' };
+
+  const api = {
+    db,
+    addIssue(number, { labels = ['task'], body = '', state = 'open', title = `Task ${number}` } = {}) {
+      db.issues.set(number, { number, title, labels: labels.map((name) => ({ name })), body, state });
+    },
+    comment(number, login, body, association = 'NONE') {
+      const c = { id: nextId++, issue: number, user: { login, type: 'User' }, body, author_association: association };
+      db.comments.push(c);
+      return c;
+    },
+    addPull(number, { login, body, files = [], merged_at = null, state = 'open' }) {
+      const pr = { number, user: { login }, body, head: { sha: `sha${number}` }, merged_at, state };
+      db.pulls.set(number, pr); db.files.set(number, files);
+      return pr;
+    },
+    stateOf(number) { return db.comments.find((c) => c.issue === number && c.user.login === 'github-actions[bot]' && c.body.includes('contrib-ai:state')); },
+  };
+
+  api.actor = null;
+  const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+  api.fetch = async (url, { method = 'GET', body } = {}) => {
+    const u = new URL(url); const p = u.pathname.replace(`/repos/${repo}`, ''); const b = body ? JSON.parse(body) : null;
+    let m;
+    if (method === 'GET' && p === '/user') return json({ login: api.actor?.login || 'anonymous' });
+    if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description: 'demo', license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
+    if (method === 'GET' && p === '/contents/.contrib-ai.yml') return db.config ? json({ content: Buffer.from(db.config).toString('base64') }) : json({ message: 'Not Found' }, 404);
+    if (p === '/issues') {
+      const labels = (u.searchParams.get('labels') || '').split(',').filter(Boolean);
+      const st = u.searchParams.get('state') || 'open';
+      if (method === 'POST') { const n = Math.max(0, ...db.issues.keys(), ...db.pulls.keys()) + 1; db.issues.set(n, { number: n, title: b.title, body: b.body, state: 'open', labels: (b.labels || []).map((name) => ({ name })) }); return json(db.issues.get(n), 201); }
+      return json([...db.issues.values()].filter((i) => (st === 'all' || i.state === st) && labels.every((l) => i.labels.some((x) => x.name === l))));
+    }
+    if ((m = p.match(/^\/issues\/(\d+)$/)) && method === 'GET') { const i = db.issues.get(+m[1]) || db.pulls.get(+m[1]); return i ? json(i.head ? { ...i, pull_request: {} } : i) : json({ message: 'Not Found' }, 404); }
+    if ((m = p.match(/^\/issues\/(\d+)\/comments$/))) {
+      if (method === 'GET') return json(db.comments.filter((c) => c.issue === +m[1]));
+      const c = { id: nextId++, issue: +m[1], user: api.actor || bot, body: b.body, author_association: 'NONE' }; db.comments.push(c); return json(c, 201);
+    }
+    if ((m = p.match(/^\/issues\/comments\/(\d+)$/)) && method === 'PATCH') { const c = db.comments.find((x) => x.id === +m[1]); c.body = b.body; return json(c); }
+    if ((m = p.match(/^\/issues\/comments\/(\d+)\/reactions$/))) { db.reactions.push({ id: +m[1], content: b.content }); return json({}, 201); }
+    if ((m = p.match(/^\/issues\/(\d+)\/labels$/))) { const i = db.issues.get(+m[1]); for (const name of b.labels) if (!i.labels.some((l) => l.name === name)) i.labels.push({ name }); return json(i.labels); }
+    if ((m = p.match(/^\/issues\/(\d+)\/labels\/(.+)$/)) && method === 'DELETE') { const i = db.issues.get(+m[1]); i.labels = i.labels.filter((l) => l.name !== decodeURIComponent(m[2])); return new Response(null, { status: 204 }); }
+    if (p === '/labels') { db.labels ||= []; if (method === 'POST') { db.labels.push(b); return json(b, 201); } return json(db.labels); }
+    if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'GET') { const x = db.pulls.get(+m[1]); return x ? json(x) : json({ message: 'Not Found' }, 404); }
+    if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((filename) => ({ filename })));
+    if (p === '/pulls') { const st = u.searchParams.get('state'); return json([...db.pulls.values()].filter((x) => x.state === st)); }
+    if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
+    return json({ message: `fake: unhandled ${method} ${p}` }, 500);
+  };
+  return api;
+}

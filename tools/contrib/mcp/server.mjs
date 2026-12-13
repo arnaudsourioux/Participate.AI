@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+// contrib-ai MCP server (stdio). Runs on the contributor's machine with the contributor's own
+// GitHub token: commands are posted as the contributor, the platform never sees any AI key.
+//   GITHUB_TOKEN   token of the contributor (e.g. `gh auth token`)
+//   CONTRIB_REPOS  optional default repos, comma separated (owner/name)
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+import { client, loadState, openTasks, isPlatform } from '../lib/github.mjs';
+import { RELEASE_REASONS, LABEL_CLAIMED, isActive, taskPaths } from '../lib/core.mjs';
+import { getConfig } from '../lib/ops.mjs';
+
+export function createServer({ gh = client(), defaults = (process.env.CONTRIB_REPOS || '').split(',').filter(Boolean), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 10000, pollMax = 12 } = {}) {
+  const server = new McpServer({ name: 'contrib-ai', version: '0.1.0' });
+  let me;
+  const whoami = async () => (me ||= (await gh.get('/user')).login);
+  const repoArg = z.string().regex(/^[\w.-]+\/[\w.-]+$/).optional().describe('owner/name; defaults to CONTRIB_REPOS[0]');
+  const pick = (repo) => { const r = repo || defaults[0]; if (!r) throw new Error('repo is required (or set CONTRIB_REPOS)'); return r; };
+  const text = (o) => ({ content: [{ type: 'text', text: typeof o === 'string' ? o : JSON.stringify(o, null, 2) }] });
+  const fail = (e) => ({ isError: true, content: [{ type: 'text', text: e.message || String(e) }] });
+  const safe = (fn) => async (args) => { try { return await fn(args); } catch (e) { return fail(e); } };
+
+  const summary = (state, now = new Date()) => !state.lease ? { status: 'open' }
+    : state.pr ? { status: 'in_review', holder: state.lease.user, pr: state.pr }
+    : isActive(state.lease, now) ? { status: 'reserved', holder: state.lease.user, expires_at: state.lease.expiresAt, hard_limit: state.lease.hardLimit }
+    : { status: 'open', note: 'previous lease expired' };
+
+  async function postAndWait(repo, number, body, done) {
+    const posted = (await gh.req('POST', `/repos/${repo}/issues/${number}/comments`, { body })).data;
+    for (let i = 0; i < pollMax; i++) {
+      await sleep(pollMs);
+      const { state, comments } = await loadState(gh, repo, number);
+      if (state.last >= posted.id) {
+        const refusal = comments.find((c) => c.id > posted.id && isPlatform(c) && c.body?.startsWith(`@${posted.user.login} refused:`));
+        return { processed: true, ok: !refusal && done(state), refusal: refusal?.body, task: summary(state) };
+      }
+    }
+    return { processed: false, note: 'command posted; the repository workflow has not processed it yet (GitHub Actions can be delayed). Check again with get_task.' };
+  }
+
+  server.registerTool('list_tasks', {
+    title: 'List open tasks', description: 'Open tasks validated by the maintainers. Reserved ones are flagged.',
+    inputSchema: { repo: repoArg, include_reserved: z.boolean().optional() },
+  }, safe(async ({ repo, include_reserved }) => {
+    const r = pick(repo);
+    const tasks = (await openTasks(gh, r)).map((i) => ({ number: i.number, title: i.title, url: i.html_url, reserved: i.labels.some((l) => l.name === LABEL_CLAIMED) }));
+    return text(include_reserved ? tasks : tasks.filter((t) => !t.reserved));
+  }));
+
+  server.registerTool('get_task', {
+    title: 'Read a task', description: 'Specification, acceptance criteria, allowed paths and reservation status of one task.',
+    inputSchema: { repo: repoArg, number: z.number().int().positive() },
+  }, safe(async ({ repo, number }) => {
+    const r = pick(repo);
+    const issue = await gh.get(`/repos/${r}/issues/${number}`);
+    const { state } = await loadState(gh, r, number);
+    const config = await getConfig(gh, r);
+    return text({ number, title: issue.title, url: issue.html_url, state: issue.state, labels: issue.labels.map((l) => l.name),
+      reservation: summary(state), allowed_paths: taskPaths(issue.body) || config.paths.allow, denied_paths: config.paths.deny, verifier: config.verifier, spec: issue.body });
+  }));
+
+  server.registerTool('claim_task', {
+    title: 'Reserve a task', description: 'Posts /claim as you and waits (up to ~2 min) for the repository workflow to grant or refuse the reservation.',
+    inputSchema: { repo: repoArg, number: z.number().int().positive() },
+  }, safe(async ({ repo, number }) => {
+    const login = await whoami();
+    return text(await postAndWait(pick(repo), number, '/claim', (s) => s.lease?.user === login));
+  }));
+
+  server.registerTool('heartbeat_task', {
+    title: 'Extend a reservation', description: 'Posts /heartbeat to extend your lease (capped by the hard limit).',
+    inputSchema: { repo: repoArg, number: z.number().int().positive() },
+  }, safe(async ({ repo, number }) => {
+    const login = await whoami();
+    return text(await postAndWait(pick(repo), number, '/heartbeat', (s) => s.lease?.user === login));
+  }));
+
+  server.registerTool('release_task', {
+    title: 'Give a task back', description: 'Releases your reservation with a structured reason, recorded publicly.',
+    inputSchema: { repo: repoArg, number: z.number().int().positive(), reason: z.enum(RELEASE_REASONS), note: z.string().max(500).optional() },
+  }, safe(async ({ repo, number, reason, note }) => text(await postAndWait(pick(repo), number, `/release ${reason} ${note || ''}`.trim(), (s) => !s.lease))));
+
+  server.registerTool('pr_block', {
+    title: 'PR metadata block', description: 'Returns the pull request body skeleton: evidence sections to fill in, then the metadata block. Report effort honestly; use "unknown" if you cannot measure it.',
+    inputSchema: {
+      number: z.number().int().positive(), agent: z.string().describe('tool and version, e.g. Claude Code 2.1'), model: z.string(),
+      effort: z.string().default('unknown').describe('input/output tokens, cost USD, duration, or unknown'), organization: z.string().optional(),
+      compute: z.enum(['api', 'subscription', 'local', 'rented']).optional().describe('where the model ran: API key, subscription, own hardware, rented GPU'),
+    },
+  }, safe(async ({ number, agent, model, effort, organization, compute }) => {
+    const login = await whoami();
+    const evidence = ['## What I checked', '', '## Result', '', '## Evidence', '<links, commands run, test output>', '', '## Limitations', '', '## Next useful check', '', '---'];
+    return text([...evidence, `Closes #${number}`, '', `Task: #${number}`, `Contributor: @${login}`, ...(organization ? [`Organization: ${organization}`] : []), `Agent: ${agent}`, `Model: ${model}`, ...(compute ? [`Compute: ${compute}`] : []), `Effort: ${effort}`, 'Effort-Source: declared'].join('\n'));
+  }));
+
+  return server;
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('contrib-mcp')) {
+  await createServer().connect(new StdioServerTransport());
+}

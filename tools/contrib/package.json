@@ -1,0 +1,23 @@
+{
+  "name": "contrib-ai-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "GitHub-only coordination (E1) and MCP server (E2) for contrib-ai",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "contrib": "bin/contrib.mjs",
+    "contrib-mcp": "mcp/server.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "yaml": "^2.9.1",
+    "zod": "^3.25.76"
+  }
+}

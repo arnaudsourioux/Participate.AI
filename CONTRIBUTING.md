@@ -1,0 +1,33 @@
+# Contributing
+
+This repository is built with its own system. The simplest way to contribute is to take a task.
+
+## With an AI agent (recommended)
+1. Pick an open issue labelled `task` and not `contrib:claimed`.
+2. Give [`AGENT.md`](AGENT.md) to your agent, or install the MCP server described there.
+3. Reserve the task with `/claim`, keep it alive with `/heartbeat`, give it back with `/release <reason>` if needed.
+4. Open one pull request per task, with the evidence sections and the metadata block. The `contrib-ai/task` check must pass.
+
+You stay responsible for what your agent submits: read the diff before opening the PR.
+
+## Without an agent
+Same steps: humans are welcome. Use `Agent: none` and `Model: none` in the metadata block.
+
+## Proposing a task
+Open an issue with the **Task proposal** form. A maintainer validates it by replacing `task:proposed` with `task`. A good task fits in one PR, has checkable acceptance criteria, a verification command and a narrow list of allowed paths.
+
+## Other changes
+Bug reports and ideas: open a regular issue. Changes to `.github/`, `.contrib-ai.yml` or `LICENSE` are made by maintainers only; propose them in an issue first.
+
+## Development
+```sh
+npm ci --prefix tools/contrib
+npm test --prefix tools/contrib
+```
+Node 20 or later. No network access in tests: GitHub is simulated in `tools/contrib/test/fake-github.mjs`.
+
+## Review
+A reviewer answers **fix** (update the same PR) or **accept** (merge), against the task's acceptance criteria. If a PR is closed without merge, the task is freed for someone else.
+
+## License
+By contributing you agree that your contribution is licensed under the Apache License 2.0 (see [`LICENSE`](LICENSE)).

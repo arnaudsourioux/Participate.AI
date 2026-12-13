@@ -1,0 +1,230 @@
+// Pure coordination logic: no network, no clock reads. Everything is testable.
+
+export const RELEASE_REASONS = ['task_wrong', 'missing_info', 'blocked', 'out_of_time', 'other'];
+export const STATE_MARKER = 'contrib-ai:state';
+export const CHECK_MARKER = 'contrib-ai:check';
+export const LABEL_TASK = 'task';
+export const LABEL_CLAIMED = 'contrib:claimed';
+
+export const DEFAULT_CONFIG = {
+  category: 'open-source',
+  lease: { minutes: 120, extend_minutes: 120, max_hours: 12, max_active: 3 },
+  metadata: { mode: 'warn' }, // warn | block
+  paths: { allow: ['**'], deny: ['.github/**', '.contrib-ai.yml'] },
+  verifier: null,
+  auto_merge: false,
+};
+
+export function mergeConfig(user = {}) {
+  const c = structuredClone(DEFAULT_CONFIG);
+  for (const [k, v] of Object.entries(user || {})) {
+    c[k] = v && typeof v === 'object' && !Array.isArray(v) && c[k] && typeof c[k] === 'object' ? { ...c[k], ...v } : v;
+  }
+  return c;
+}
+
+// ---- commands -------------------------------------------------------------
+
+export function parseCommand(body = '') {
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.trim();
+    let m;
+    if (/^\/claim\b/i.test(line)) return { cmd: 'claim' };
+    if (/^\/heartbeat\b/i.test(line)) return { cmd: 'heartbeat' };
+    if ((m = line.match(/^\/release\b\s*(\S+)?\s*(.*)$/i))) {
+      const reason = (m[1] || 'other').toLowerCase();
+      return { cmd: 'release', reason: RELEASE_REASONS.includes(reason) ? reason : 'other', note: (m[2] || '').slice(0, 500) };
+    }
+  }
+  return null;
+}
+
+// ---- state (stored as hidden JSON in one bot comment per task issue) -------
+
+export const emptyState = () => ({ v: 1, lease: null, pr: null, last: 0, history: [] });
+
+export function decodeState(body = '') {
+  const m = body.match(new RegExp(`<!-- ${STATE_MARKER} (\\{.*?\\}) -->`, 's'));
+  if (!m) return null;
+  try { return { ...emptyState(), ...JSON.parse(m[1]) }; } catch { return null; }
+}
+
+const fmt = (iso) => iso.replace('T', ' ').slice(0, 16) + ' UTC';
+
+export function renderState(state) {
+  const l = state.lease;
+  let status;
+  if (state.pr && l) status = `In review: PR #${state.pr} by @${l.user}.`;
+  else if (l) status = `Reserved by @${l.user} until ${fmt(l.expiresAt)} (hard limit ${fmt(l.hardLimit)}). Extend with \`/heartbeat\`, give up with \`/release <reason>\`.`;
+  else status = 'Open: comment `/claim` to reserve this task.';
+  const hist = state.history.slice(-5).map((h) => `- ${fmt(h.at)} @${h.user} ${h.event}${h.reason ? ` (${h.reason})` : ''}`).join('\n');
+  return `**Task status:** ${status}\n${hist ? `\n<details><summary>History</summary>\n\n${hist}\n</details>\n` : ''}\n<!-- ${STATE_MARKER} ${JSON.stringify(state)} -->`;
+}
+
+export const isActive = (lease, now) => !!lease && Date.parse(lease.expiresAt) > now.getTime();
+
+const addMin = (now, min) => new Date(now.getTime() + min * 60000).toISOString();
+const log = (state, user, event, now, reason) => {
+  state.history = [...state.history, { at: now.toISOString(), user, event, ...(reason ? { reason } : {}) }].slice(-20);
+};
+
+/**
+ * Apply one command. `activeCount` = active leases held by actor on OTHER issues.
+ * Returns { state, ok, message }. Never mutates the input state.
+ */
+export function applyCommand(input, command, { actor, now, config, activeCount = 0, isMaintainer = false }) {
+  const state = structuredClone(input);
+  const cfg = config.lease;
+  const lease = isActive(state.lease, now) || state.pr ? state.lease : null;
+  if (!lease && state.lease) { log(state, state.lease.user, 'expired', now); state.lease = null; }
+
+  if (command.cmd === 'claim') {
+    if (lease && lease.user === actor) return { state, ok: true, message: 'already yours' };
+    if (lease) return { state, ok: false, message: `already reserved by @${lease.user}` };
+    if (activeCount >= cfg.max_active) return { state, ok: false, message: `limit of ${cfg.max_active} active tasks reached` };
+    state.lease = { user: actor, claimedAt: now.toISOString(), expiresAt: addMin(now, cfg.minutes), hardLimit: addMin(now, cfg.max_hours * 60) };
+    log(state, actor, 'claimed', now);
+    return { state, ok: true, message: 'reserved' };
+  }
+  if (command.cmd === 'heartbeat') {
+    if (!lease || lease.user !== actor) return { state, ok: false, message: 'you do not hold this task' };
+    if (state.pr) return { state, ok: true, message: 'in review, no expiry' };
+    const next = Math.min(now.getTime() + cfg.extend_minutes * 60000, Date.parse(lease.hardLimit));
+    state.lease = { ...lease, expiresAt: new Date(next).toISOString() };
+    log(state, actor, 'heartbeat', now);
+    return { state, ok: true, message: next === Date.parse(lease.hardLimit) ? 'extended to hard limit' : 'extended' };
+  }
+  if (command.cmd === 'release') {
+    if (!lease) return { state, ok: false, message: 'task is not reserved' };
+    if (lease.user !== actor && !isMaintainer) return { state, ok: false, message: 'only the holder or a maintainer can release' };
+    log(state, actor, 'released', now, command.reason);
+    state.lease = null; state.pr = null;
+    return { state, ok: true, message: `released (${command.reason})` };
+  }
+  return { state, ok: false, message: 'unknown command' };
+}
+
+/** Expire leases without a PR. Returns { state, changed }. */
+export function expire(input, now) {
+  if (!input.lease || input.pr || isActive(input.lease, now)) return { state: input, changed: false };
+  const state = structuredClone(input);
+  log(state, state.lease.user, 'expired', now, 'out_of_time');
+  state.lease = null;
+  return { state, changed: true };
+}
+
+// ---- PR metadata -----------------------------------------------------------
+
+export const META_FIELDS = ['Task', 'Contributor', 'Organization', 'Agent', 'Model', 'Compute', 'Effort', 'Effort-Source'];
+export const COMPUTE = ['api', 'subscription', 'local', 'rented']; // optional field
+const REQUIRED = ['Task', 'Contributor', 'Agent', 'Model', 'Effort', 'Effort-Source'];
+
+export function parseMetadata(body = '') {
+  const fields = {};
+  for (const line of body.split(/\r?\n/)) {
+    const m = line.trim().match(/^([A-Za-z-]+):\s*(.+)$/);
+    if (m) {
+      const key = META_FIELDS.find((f) => f.toLowerCase() === m[1].toLowerCase());
+      if (key && !(key in fields)) fields[key] = m[2].trim();
+    }
+  }
+  const errors = REQUIRED.filter((f) => !fields[f]).map((f) => `missing field ${f}`);
+  if (fields['Effort-Source'] && !['declared', 'measured'].includes(fields['Effort-Source'].toLowerCase())) errors.push('Effort-Source must be declared or measured');
+  if (fields.Compute && !COMPUTE.includes(fields.Compute.toLowerCase())) errors.push(`Compute must be one of ${COMPUTE.join(', ')}`);
+  const task = fields.Task ? Number((fields.Task.match(/#?(\d+)/) || [])[1]) || null : null;
+  if (fields.Task && !task) errors.push('Task must be an issue number like #12');
+  const closes = [...body.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi)].map((m) => Number(m[1]));
+  if (task && !closes.includes(task)) errors.push(`PR body must contain "Closes #${task}"`);
+  return { fields, task, errors };
+}
+
+// ---- evidence (format borrowed from Open Task Relay, MIT) ---------------------
+
+export const EVIDENCE_HEADINGS = ['What I checked', 'Result', 'Evidence', 'Limitations', 'Next useful check'];
+
+/** Missing evidence headings ("## What I checked", "**Result**", "Result:" all accepted). */
+export function missingEvidence(body = '') {
+  return EVIDENCE_HEADINGS.filter((h) => !new RegExp(`^\\s*(?:#{1,6}\\s*|\\*\\*)?${h}\\b`, 'im').test(body));
+}
+
+// ---- path scope ------------------------------------------------------------
+
+export function globToRegExp(glob) {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '*') {
+      if (glob[i + 1] === '*') { i++; if (glob[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*'; }
+      else re += '[^/]*';
+    } else if (c === '?') re += '[^/]';
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`);
+}
+
+export function checkScope(files, { allow = ['**'], deny = [] } = {}) {
+  const A = allow.map(globToRegExp), D = deny.map(globToRegExp);
+  return files.filter((f) => !A.some((r) => r.test(f)) || D.some((r) => r.test(f)));
+}
+
+/** Task issue body may declare "### Allowed paths" with one glob per line (issue form). */
+export function taskPaths(issueBody = '') {
+  const m = issueBody.match(/###\s*Allowed paths\s*\n([\s\S]*?)(?=\n###|$)/i);
+  if (!m) return null;
+  const globs = m[1].split('\n').map((s) => s.replace(/^[-*]\s*/, '').replace(/`/g, '').trim()).filter((s) => s && s !== '_No response_');
+  return globs.length ? globs : null;
+}
+
+/** Full PR verdict, given facts fetched by the caller. */
+export function checkPullRequest({ body, author, files, state, issueOpen, isTaskIssue, config, issueBody }) {
+  const meta = parseMetadata(body);
+  const errors = [...meta.errors];
+  if (meta.task) {
+    if (!isTaskIssue) errors.push(`#${meta.task} is not a task issue`);
+    else if (!issueOpen) errors.push(`task #${meta.task} is closed`);
+    const holder = state?.lease?.user;
+    if (!holder) errors.push(`task #${meta.task} is not reserved; comment /claim on it first`);
+    else if (holder !== author) errors.push(`task #${meta.task} is reserved by @${holder}, not @${author}`);
+    if (meta.fields.Contributor && meta.fields.Contributor.replace(/^@/, '') !== author) errors.push(`Contributor must be @${author}`);
+  }
+  // Scope applies only to PRs that claim a task: maintainers' own PRs are not restricted.
+  if (meta.task) {
+    const allow = taskPaths(issueBody) || config.paths.allow;
+    const outside = checkScope(files, { allow, deny: config.paths.deny });
+    if (outside.length) errors.push(`files outside allowed scope: ${outside.slice(0, 10).join(', ')}`);
+  }
+  const taskErrors = errors.filter((e) => !meta.errors.includes(e));
+  const blocking = taskErrors.length > 0 || (config.metadata.mode === 'block' && meta.errors.length > 0);
+  const missing = meta.task ? missingEvidence(body) : [];
+  const warnings = missing.length ? [`evidence section incomplete, missing: ${missing.join(', ')}`] : [];
+  return { ok: errors.length === 0, blocking, errors, warnings, meta };
+}
+
+// ---- registry --------------------------------------------------------------
+
+export function registryEntry(repo, pr) {
+  const { fields, task } = parseMetadata(pr.body || '');
+  return {
+    repo, pr: pr.number, task, merged_at: pr.merged_at, author: pr.user?.login,
+    organization: fields.Organization || null, agent: fields.Agent || null, model: fields.Model || null, compute: (fields.Compute || '').toLowerCase() || null,
+    effort: fields.Effort || null, effort_source: (fields['Effort-Source'] || '').toLowerCase() || null,
+    via_platform: !!task,
+  };
+}
+
+export function summarize(entries, now, days = 30) {
+  const since = now.getTime() - days * 864e5;
+  const byRepo = {};
+  for (const e of entries) {
+    const r = (byRepo[e.repo] ||= { repo: e.repo, merged: 0, via_platform: 0, contributors: new Set(), contributors_30d: new Set(), organizations: new Set(), first: e.merged_at });
+    r.merged++;
+    if (e.via_platform) { r.via_platform++; r.contributors.add(e.author); if (Date.parse(e.merged_at) >= since) r.contributors_30d.add(e.author); if (e.organization) r.organizations.add(e.organization); }
+    if (e.merged_at < r.first) r.first = e.merged_at;
+  }
+  return Object.values(byRepo).map((r) => ({
+    repo: r.repo, merged: r.merged, via_platform: r.via_platform,
+    via_platform_ratio: r.merged ? +(r.via_platform / r.merged).toFixed(3) : 0,
+    contributors: r.contributors.size, contributors_30d: r.contributors_30d.size,
+    organizations: [...r.organizations].sort(), first_contribution: r.first,
+  }));
+}
