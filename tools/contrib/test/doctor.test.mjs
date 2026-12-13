@@ -16,14 +16,15 @@ test('validateConfig: this repository\'s config and an empty one are valid', asy
 test('validateConfig: each kind of error is reported', () => {
   const errors = validateConfig({
     category: 'fun', colour: 'red', lease: { minutes: 0, max_active: 'x', speed: 1 },
-    metadata: { mode: 'strict' }, paths: { allow: '**', deny: [1] }, verifier: 3, auto_merge: 'yes',
+    metadata: { mode: 'strict' }, paths: { allow: '**', deny: [1] }, review: { stale_days: -1, x: 1 }, verifier: 3, auto_merge: 'yes',
   });
   for (const e of ['unknown key "colour"', 'category must be', 'lease.minutes must be a positive number', 'lease.max_active must be',
-    'unknown key "lease.speed"', 'metadata.mode must be', 'paths.allow must be', 'paths.deny must be', 'verifier must be', 'auto_merge must be'])
+    'unknown key "lease.speed"', 'metadata.mode must be', 'paths.allow must be', 'paths.deny must be', 'review.stale_days must be', 'unknown key "review.x"', 'verifier must be', 'auto_merge must be'])
     assert.ok(errors.some((x) => x.startsWith(e)), e);
   assert.deepEqual(validateConfig(null), ['config must be a YAML mapping']);
   assert.deepEqual(validateConfig(['a']), ['config must be a YAML mapping']);
   assert.deepEqual(validateConfig({ lease: 5 }), ['lease must be a mapping']);
+  assert.deepEqual(validateConfig({ review: { stale_days: 3 } }), []);
 });
 
 const gh = (fake) => client({ token: 'x', fetchImpl: fake.fetch });

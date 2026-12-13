@@ -4,7 +4,7 @@ import { readConfig } from './github.mjs';
 import { LABELS } from './seed.mjs';
 
 export const CATEGORIES = ['open-source', 'civic', 'general-interest', 'research'];
-const KEYS = { category: 1, lease: 1, metadata: 1, paths: 1, verifier: 1, auto_merge: 1 };
+const KEYS = { category: 1, lease: 1, metadata: 1, paths: 1, review: 1, verifier: 1, auto_merge: 1 };
 const LEASE_KEYS = ['minutes', 'extend_minutes', 'max_hours', 'max_active'];
 const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
 const isStrArray = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
@@ -29,6 +29,13 @@ export function validateConfig(cfg) {
   if ('paths' in cfg) {
     if (!isObj(cfg.paths)) errors.push('paths must be a mapping');
     else for (const k of ['allow', 'deny']) if (k in cfg.paths && !isStrArray(cfg.paths[k])) errors.push(`paths.${k} must be a list of strings`);
+  }
+  if ('review' in cfg) {
+    if (!isObj(cfg.review)) errors.push('review must be a mapping');
+    else for (const [k, v] of Object.entries(cfg.review)) {
+      if (k !== 'stale_days') errors.push(`unknown key "review.${k}"`);
+      else if (typeof v !== 'number' || !(v > 0)) errors.push('review.stale_days must be a positive number');
+    }
   }
   if ('verifier' in cfg && cfg.verifier !== null && typeof cfg.verifier !== 'string') errors.push('verifier must be a string');
   if ('auto_merge' in cfg && typeof cfg.auto_merge !== 'boolean') errors.push('auto_merge must be true or false');
