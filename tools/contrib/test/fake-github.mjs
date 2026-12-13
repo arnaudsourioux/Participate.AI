@@ -1,7 +1,7 @@
 // In-memory GitHub used by tests: implements only the endpoints the tools call.
 import http from 'node:http';
 
-export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
+export function fakeGitHub({ repo = 'org/proj', config = null, description = 'demo', contents = {} } = {}) {
   let nextId = 1000;
   const db = { reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
@@ -37,8 +37,10 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       return json({ total_count: [...db.pulls.values()].filter((x) => x.merged_at && x.user.login === author).length, items: [] });
     }
     if (method === 'GET' && p === '/user') return json({ login: api.actor?.login || 'anonymous' });
-    if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description: 'demo', license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
+    if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description, license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
+    if (method === 'GET' && (m = p.match(/^\/contents\/(.+)$/)) && m[1] in contents) return json({ content: Buffer.from(contents[m[1]]).toString('base64') });
     if (method === 'GET' && p === '/contents/.contrib-ai.yml') return db.config ? json({ content: Buffer.from(db.config).toString('base64') }) : json({ message: 'Not Found' }, 404);
+    if (method === 'GET' && p.startsWith('/contents/')) return json({ message: 'Not Found' }, 404);
     if (p === '/issues') {
       const labels = (u.searchParams.get('labels') || '').split(',').filter(Boolean);
       const st = u.searchParams.get('state') || 'open';
@@ -72,6 +74,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
     return json({ message: `fake: unhandled ${method} ${p}` }, 500);
   };
+  /** Answer only for this repository's own paths; used by fakeHub. */
+  api.owns = (url) => { const p = new URL(url).pathname; return p === `/repos/${repo}` || p.startsWith(`/repos/${repo}/`); };
   /** Serve the fake over HTTP on 127.0.0.1, for processes started by tests (CLI, MCP server). */
   api.serve = async () => {
     api.requests = [];
@@ -88,4 +92,14 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((ok) => { server.closeAllConnections(); server.close(ok); }) };
   };
   return api;
+}
+
+/** Several fake repositories behind one API: routes /repos/owner/name/... to the matching fake, 404 for unknown repositories. */
+export function fakeHub(...fakes) {
+  return async (url, opts) => {
+    const f = fakes.find((x) => x.owns(url));
+    if (f) return f.fetch(url, opts);
+    if (new URL(url).pathname.startsWith('/repos/')) return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+    return fakes[0].fetch(url, opts);
+  };
 }
