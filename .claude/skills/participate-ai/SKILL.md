@@ -45,3 +45,8 @@ Request fixes in one review with all findings; say which ones block the merge.
 - Sections: `### Spec`, `### Acceptance criteria` (checkboxes), `### Verification` (one command), `### Allowed paths`, `### Context`. Seed files go in `docs/seed-tasks/`.
 - Allowed paths are globs: write `dir/**`, not `dir/` (a bare directory matches nothing).
 - A task fits in one PR and a few hours of agent work; split otherwise and say which task depends on which.
+
+## Keeping the plan, the brief and the repository in step (maintainers)
+- The plan and the brief (linked in `HANDOFF.md`) must match the repository. When a merge changes a status, a milestone item, a decision (D) or an open question (Q), update the plan, the brief and the README `Status` section in the same working session, before starting other work.
+- A decision taken in discussion is written to the plan (section 22) before it is implemented; its task issue cites the decision ID.
+- Never leave "not deployed", "to build" or "tested off GitHub" on something that runs on GitHub.
