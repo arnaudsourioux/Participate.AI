@@ -1,0 +1,13 @@
+name: contrib-ai PR event (reusable)
+# Step 1 of the PR check. Runs in the PR's context (fork code, read-only token, no secrets) and does nothing:
+# the caller's completion triggers its PR check caller (workflow_run on "contrib-ai PR event").
+# Takes no tools input on purpose: nothing is checked out or run here.
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "PR event recorded; contrib-ai PR check runs next."
