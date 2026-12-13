@@ -10,7 +10,7 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       db.issues.set(number, { number, title, labels: labels.map((name) => ({ name })), body, state });
     },
     comment(number, login, body, association = 'NONE') {
-      const c = { id: nextId++, issue: number, user: { login, type: 'User' }, body, author_association: association };
+      const c = { id: nextId++, issue: number, user: { login, type: 'User' }, body, author_association: association, created_at: api.now || new Date().toISOString() };
       db.comments.push(c);
       return c;
     },

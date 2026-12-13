@@ -143,3 +143,25 @@ test('holder PR merged before any check linked it: task done; sweep cleans close
   assert.equal(state(fake, 2).lease, null);
   assert.ok(!fake.db.issues.get(2).labels.some((l) => l.name === 'contrib:claimed'));
 });
+
+test('sweep frees a task whose PR stalls after changes are requested', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  const pr = fake.addPull(40, { login: 'alice', body: prBody(1), files: ['src/a.js'] });
+  await checkPR(gh, repo, pr, { now: t0 });
+  fake.db.reviews.set(40, [{ id: 9, user: { login: 'maint' }, state: 'CHANGES_REQUESTED', submitted_at: t0.toISOString(), commit_id: 'sha40' }]);
+  const day = (d) => new Date(t0.getTime() + d * 864e5);
+  await sweep(gh, repo, { now: day(6.5), log: quiet });
+  assert.equal(state(fake, 1).pr, 40);
+  const warnings = () => fake.db.comments.filter((c) => c.issue === 40 && /within 24 h/.test(c.body)).length;
+  assert.equal(warnings(), 1);
+  await sweep(gh, repo, { now: day(6.6), log: quiet });
+  assert.equal(warnings(), 1, 'warned once');
+  await sweep(gh, repo, { now: day(7.1), log: quiet });
+  assert.equal(state(fake, 1).lease, null);
+  assert.match(state(fake, 1).history.at(-1).event, /stalled after review/);
+  assert.ok(fake.db.comments.some((c) => c.issue === 40 && /task #1 is freed/.test(c.body)));
+  assert.ok(!fake.db.issues.get(1).labels.some((l) => l.name === 'contrib:claimed'));
+});
