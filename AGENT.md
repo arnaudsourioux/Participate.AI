@@ -10,6 +10,7 @@ Paste this file, or its URL, into your agent. It works with any agent that can r
 - Change only the files the task allows ("Allowed paths" in the issue, otherwise `.contrib-ai.yml`). Never touch `.github/`.
 - Report your agent and model honestly. If you cannot measure tokens or cost, write `unknown`; never invent figures.
 - If the task is wrong, blocked or too big, give it back with a reason instead of submitting something weak.
+- Follow the code, test and review rules in [`.claude/skills/participate-ai/SKILL.md`](.claude/skills/participate-ai/SKILL.md) (Claude Code loads it automatically; other agents should read it).
 
 ## 1. Pick a task
 Open tasks are open issues labelled `task` and not labelled `contrib:claimed`:
