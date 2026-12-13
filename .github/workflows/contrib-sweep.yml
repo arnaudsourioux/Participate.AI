@@ -13,8 +13,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sweep:
-    # Dogfooding: this repository calls its own reusable workflow at the current default-branch commit.
-    # An adopting repository pins a tag instead: uses: arnaudsourioux/participate.ai/.github/workflows/reusable-sweep.yml@v0.1.0 and tools_ref: v0.1.0
+    # Dogfooding: this repository calls its own reusable workflow (the default-branch commit for this trigger).
+    # An adopting repository pins a tag instead: uses: arnaudsourioux/participate.ai/.github/workflows/reusable-sweep.yml@v0.1.0
     uses: ./.github/workflows/reusable-sweep.yml
-    with:
-      tools_ref: ${{ github.sha }}
