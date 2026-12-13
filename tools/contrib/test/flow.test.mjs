@@ -123,3 +123,23 @@ test('workflow_run: PR found by head SHA, open or closed', async () => {
   assert.equal((await findPRForRun(gh, repo, { head_sha: 'sha21' })).number, 21);
   assert.equal(await findPRForRun(gh, repo, { head_sha: 'nope' }), null);
 });
+
+test('holder PR merged before any check linked it: task done; sweep cleans closed claimed tasks', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1); fake.addIssue(2);
+  fake.comment(1, 'alice', '/claim'); fake.comment(2, 'bob', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  await reconcileIssue(gh, repo, 2, { now: t0, log: quiet });
+  const pr = fake.addPull(30, { login: 'alice', body: prBody(1), files: ['src/a.js'], state: 'closed', merged_at: '2026-12-14T11:00:00Z' });
+  await closedPR(gh, repo, pr, { now: at(60) });
+  assert.equal(state(fake, 1).lease, null);
+  assert.match(fake.stateOf(1).body, /Done: PR #30 by @alice/);
+  const other = fake.addPull(31, { login: 'mallory', body: prBody(2, 'mallory'), state: 'closed', merged_at: '2026-12-14T11:00:00Z' });
+  await closedPR(gh, repo, other, { now: at(60) });
+  assert.equal(state(fake, 2).lease.user, 'bob', 'a non-holder merge does not touch the task');
+  // issue 2 closed by hand while still claimed, close event lost: the sweep clears it
+  fake.db.issues.get(2).state = 'closed';
+  await sweep(gh, repo, { now: at(61), log: quiet });
+  assert.equal(state(fake, 2).lease, null);
+  assert.ok(!fake.db.issues.get(2).labels.some((l) => l.name === 'contrib:claimed'));
+});

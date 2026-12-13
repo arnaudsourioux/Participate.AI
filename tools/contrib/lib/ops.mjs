@@ -111,7 +111,10 @@ export async function closedPR(gh, repo, pr, { now = new Date() } = {}) {
   const meta = parseMetadata(pr.body || '');
   if (!meta.task) return;
   const ctx = await loadState(gh, repo, meta.task).catch(() => null);
-  if (!ctx || ctx.state.pr !== pr.number) return;
+  if (!ctx) return;
+  // Linked PR, or a holder's PR merged before any check could link it (e.g. a cancelled pending run).
+  const holderMerged = pr.merged_at && !ctx.state.pr && ctx.state.lease?.user === pr.user.login;
+  if (ctx.state.pr !== pr.number && !holderMerged) return;
   const event = pr.merged_at ? `merged PR #${pr.number}` : `PR #${pr.number} closed without merge`;
   // A merged task PR carries "Closes #n" (required by the check), so GitHub closes the issue.
   const done = pr.merged_at ? { done: { pr: pr.number, user: pr.user.login }, closed: true } : {};
@@ -138,6 +141,9 @@ export async function findPRForRun(gh, repo, run) {
 export async function sweep(gh, repo, { now = new Date(), log = console.log } = {}) {
   const config = await getConfig(gh, repo);
   for (const i of await openTasks(gh, repo)) await reconcileIssue(gh, repo, i.number, { now, config, log });
+  // Closed tasks still labelled as claimed: a missed close event left a lease behind.
+  const stale = await gh.all(`/repos/${repo}/issues?state=closed&labels=${encodeURIComponent(`${LABEL_TASK},${LABEL_CLAIMED}`)}`);
+  for (const i of stale) if (!i.pull_request) await reconcileIssue(gh, repo, i.number, { now, config, log });
   for (const pr of await gh.all(`/repos/${repo}/pulls?state=open`)) {
     if (/^\s*Task:/im.test(pr.body || '')) await checkPR(gh, repo, pr, { now, config });
   }
