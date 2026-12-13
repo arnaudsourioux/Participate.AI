@@ -10,6 +10,7 @@ import { client, loadState, openTasks, isPlatform } from '../lib/github.mjs';
 import { RELEASE_REASONS, LABEL_CLAIMED, CHECK_MARKER, isActive, taskPaths, currentReviews, parseMetadata } from '../lib/core.mjs';
 import { getConfig } from '../lib/ops.mjs';
 import { readReview, reviewVerdict, readChecks, parseCheckComment, platformComments, staleDeadline, changedFiles, fetchCommand, UNTRUSTED_NOTE, PR_CODE_WARNING } from '../lib/pr.mjs';
+import { findOrCreateFork, ensureBranch, gitCommands } from '../lib/fork.mjs';
 
 export function createServer({ gh = client(), defaults = (process.env.CONTRIB_REPOS || '').split(',').filter(Boolean), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 10000, pollMax = 12 } = {}) {
   const server = new McpServer({ name: 'contrib-ai', version: '0.1.0' });
@@ -25,6 +26,13 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     : state.pr ? { status: 'in_review', holder: state.lease.user, pr: state.pr }
     : isActive(state.lease, now) ? { status: 'reserved', holder: state.lease.user, expires_at: state.lease.expiresAt, hard_limit: state.lease.hardLimit }
     : { status: 'open', note: 'previous lease expired' };
+
+  async function taskInfo(r, number) {
+    const issue = await gh.get(`/repos/${r}/issues/${number}`);
+    const { state } = await loadState(gh, r, number);
+    const config = await getConfig(gh, r);
+    return { issue, state, paths: { allowed_paths: taskPaths(issue.body) || config.paths.allow, denied_paths: config.paths.deny, verifier: config.verifier } };
+  }
 
   async function postAndWait(repo, number, body, done) {
     const posted = (await gh.req('POST', `/repos/${repo}/issues/${number}/comments`, { body })).data;
@@ -127,11 +135,26 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     inputSchema: { repo: repoArg, number: z.number().int().positive() },
   }, safe(async ({ repo, number }) => {
     const r = pick(repo);
-    const issue = await gh.get(`/repos/${r}/issues/${number}`);
-    const { state } = await loadState(gh, r, number);
-    const config = await getConfig(gh, r);
+    const { issue, state, paths } = await taskInfo(r, number);
     return text({ number, title: issue.title, url: issue.html_url, state: issue.state, labels: issue.labels.map((l) => l.name),
-      reservation: summary(state), allowed_paths: taskPaths(issue.body) || config.paths.allow, denied_paths: config.paths.deny, verifier: config.verifier, spec: issue.body });
+      reservation: summary(state), ...paths, spec: issue.body });
+  }));
+
+  server.registerTool('start_work', {
+    title: 'Fork and branch', description: 'After claim_task: finds or creates your fork and creates branch task-<number> on it at the upstream default branch head. Returns the URLs, the allowed and denied paths, the verifier and the git commands to run locally. It never runs git and never pushes.',
+    inputSchema: { repo: repoArg, number: z.number().int().positive() },
+  }, safe(async ({ repo, number }) => {
+    const r = pick(repo), login = await whoami();
+    const { state, paths } = await taskInfo(r, number);
+    const held = summary(state);
+    if (held.holder?.toLowerCase() !== login.toLowerCase() || held.status === 'open') throw new Error(`You (${login}) hold no active reservation on ${r}#${number}. Reserve it first with claim_task.`);
+    const { upstream, fork } = await findOrCreateFork(gh, r, { login, sleep, pollMs, pollMax });
+    const head = await gh.get(`/repos/${upstream.full_name}/git/ref/heads/${upstream.default_branch}`);
+    const branch = `task-${number}`;
+    const b = await ensureBranch(gh, fork.full_name, branch, head.object.sha);
+    return text({ fork: fork.full_name, fork_url: fork.clone_url, upstream_url: upstream.clone_url, base: upstream.default_branch, branch, branch_created: b.created, branch_sha: b.sha, ...paths,
+      git: gitCommands({ forkUrl: fork.clone_url, upstreamUrl: upstream.clone_url, branch, dir: fork.full_name.split('/')[1] }),
+      note: 'Sign every commit. Push to your fork, then open the pull request against the upstream default branch.' });
   }));
 
   server.registerTool('claim_task', {
