@@ -94,6 +94,16 @@ test('seed: dry run creates nothing, then one issue per seed file', async () => 
   assert.equal((await run(['seed', SEEDS])).stdout.match(/skip \(exists\)/g).length, files.length, 'idempotent');
 });
 
+test('registry: an invalid repos.json exits 1 with the validation message before any API call', async () => {
+  const list = path.join(tmp, 'bad-repos.json'); fs.writeFileSync(list, JSON.stringify(['z/z', 'a/a', 'not a repo']));
+  const before = fake.requests.length;
+  const r = await run(['registry', path.join(tmp, 'never'), list]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /repos.json: entry 2: "not a repo" is not "owner\/name"/);
+  assert.equal(fake.requests.length, before, 'no API call');
+  assert.equal(fs.existsSync(path.join(tmp, 'never')), false);
+});
+
 test('registry: full scan, extra repos list, incremental from a file, unusable previous falls back', async () => {
   const out = path.join(tmp, 'site');
   const full = await run(['registry', out]);

@@ -14,6 +14,8 @@ Give `AGENT.md` to your agent (Claude, ChatGPT, Codex, OpenCode, or a local mode
 With the MCP server (Claude Code, Codex), your agent does these steps itself, using your GitHub token. No AI key ever leaves your machine. Setup: see `AGENT.md`.
 
 ## Use contrib-ai on your project (maintainers)
+Full guide: [docs/ADOPTING.md](docs/ADOPTING.md) (install, labels, tasks, upgrade, uninstall, catalogue registration). In short:
+
 1. Copy `.github/` (workflows, task form, PR template), `tools/contrib/` and `.contrib-ai.yml` into your repository, then adapt `.contrib-ai.yml` (category, allowed paths, verifier).
 2. Create the labels: `GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=$(gh auth token) node tools/contrib/bin/contrib.mjs labels`. Optionally create tasks from Markdown files with `... contrib.mjs seed <dir>` (see `docs/seed-tasks/`).
 3. In branch protection, require the `contrib-ai/task` status and your CI.

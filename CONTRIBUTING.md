@@ -16,6 +16,9 @@ Same steps: humans are welcome. Use `Agent: none` and `Model: none` in the metad
 ## Proposing a task
 Open an issue with the **Task proposal** form. A maintainer validates it by replacing `task:proposed` with `task`. A good task fits in one PR, has checkable acceptance criteria, a verification command and a narrow list of allowed paths.
 
+## Adopting contrib-ai on another project
+See [docs/ADOPTING.md](docs/ADOPTING.md). Registering a project in the catalogue is a maintainer PR adding `owner/name` to `catalogue/repos.json` (sorted, unique; the `test` check validates it).
+
 ## Other changes
 Bug reports and ideas: open a regular issue. Changes to `.github/`, `.contrib-ai.yml` or `LICENSE` are made by maintainers only; propose them in an issue first.
 

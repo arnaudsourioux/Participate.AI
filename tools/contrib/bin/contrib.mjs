@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { client } from '../lib/github.mjs';
 import { doctor } from '../lib/doctor.mjs';
 import { ensureLabels, seedTasks, parseSeedTask } from '../lib/seed.mjs';
+import { validateRepoList } from '../lib/core.mjs';
 import { reconcileIssue, sweep, checkPR, closedPR, buildRegistry, findPRForRun } from '../lib/ops.mjs';
 
 const [cmd, arg, arg2] = process.argv.slice(2);
@@ -48,7 +49,8 @@ try {
     const rest = process.argv.slice(4);
     const p = rest.indexOf('--previous');
     const prevSrc = p >= 0 ? rest.splice(p, 2)[1] : null;
-    const extra = rest[0] ? JSON.parse(await readFile(rest[0], 'utf8')) : [];
+    // Validated before any API call: a bad catalogue list fails with a clear message, not halfway through the scan.
+    const extra = rest[0] ? validateRepoList(JSON.parse(await readFile(rest[0], 'utf8'))) : [];
     const repos = [...new Set([repo, ...extra])]; // this repo is always listed
     const previous = prevSrc ? await loadPrevious(prevSrc) : null;
     console.log(previous ? `incremental from ${previous.generated_at}` : 'full scan');
