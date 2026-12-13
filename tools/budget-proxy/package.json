@@ -1,0 +1,14 @@
+{
+  "name": "participate-ai-budget-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local proxy that enforces a hard spending cap on AI provider calls",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
