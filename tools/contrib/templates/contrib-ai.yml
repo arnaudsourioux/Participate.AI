@@ -1,0 +1,20 @@
+# contrib-ai project configuration (format v0). Written once by `contrib init`, never overwritten: it is yours.
+# Check it with `contrib doctor`. Reference: https://github.com/{{PLATFORM_REPO}}/blob/main/AGENT.md
+category: open-source          # open-source | civic | general-interest | research
+lease:
+  minutes: 120                 # initial reservation
+  extend_minutes: 120          # each /heartbeat
+  max_hours: 12                # hard limit per reservation
+  max_active: 3                # tasks held at once per account
+review:
+  stale_days: 7                # free a task whose PR has no push or reply this long after changes were requested
+  peer_reviews: 0              # peer reviews required before merge (0 = off)
+  review_minutes: 120          # reservation of a peer review
+  min_merged_prs: 1            # merged task PRs a reviewer needs in this repository
+metadata:
+  mode: warn                   # warn = flag PRs without the block, block = fail the status
+paths:
+  allow: ["**"]                # default scope; a task can narrow it ("Allowed paths")
+  deny: [".github/**", ".contrib-ai.yml"]
+verifier: null                 # default verification command for tasks, e.g. "npm ci && npm test"
+auto_merge: false              # not implemented yet
