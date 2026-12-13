@@ -207,7 +207,7 @@ export function registryEntry(repo, pr) {
   return {
     repo, pr: pr.number, task, merged_at: pr.merged_at, author: pr.user?.login,
     organization: fields.Organization || null, agent: fields.Agent || null, model: fields.Model || null, compute: (fields.Compute || '').toLowerCase() || null,
-    effort: fields.Effort || null, effort_source: (fields['Effort-Source'] || '').toLowerCase() || null,
+    effort: fields.Effort || null, effort_parsed: parseEffort(fields.Effort), effort_source: (fields['Effort-Source'] || '').toLowerCase() || null,
     via_platform: !!task,
   };
 }
@@ -227,4 +227,28 @@ export function summarize(entries, now, days = 30) {
     contributors: r.contributors.size, contributors_30d: r.contributors_30d.size,
     organizations: [...r.organizations].sort(), first_contribution: r.first,
   }));
+}
+
+// ---- effort ----------------------------------------------------------------
+
+const scale = (n, s = '') => n * ({ k: 1e3, m: 1e6 }[s.toLowerCase()] || 1);
+
+/**
+ * Best-effort numbers from the free-text Effort field, e.g. "120k in / 8k out, $0.42, 25 min".
+ * Missing or unparseable values are null. Never throws.
+ */
+export function parseEffort(text) {
+  const out = { tokens_in: null, tokens_out: null, cost_usd: null, minutes: null };
+  if (typeof text !== 'string' || !text.trim() || /^\s*unknown\s*$/i.test(text)) return out;
+  const t = text.replace(/(\d),(?=\d{3}\b)/g, '$1'); // 120,000 -> 120000
+  const N = '(\\d+(?:\\.\\d+)?)\\s*([kKmM])?\\b';
+  let m;
+  if ((m = t.match(new RegExp(`${N}\\s*(?:tokens?\\s*)?(?:in(?:put)?)\\b`, 'i')))) out.tokens_in = Math.round(scale(+m[1], m[2]));
+  if ((m = t.match(new RegExp(`${N}\\s*(?:tokens?\\s*)?(?:out(?:put)?)\\b`, 'i')))) out.tokens_out = Math.round(scale(+m[1], m[2]));
+  if ((m = t.match(/\$\s*(\d+(?:\.\d+)?)/) || t.match(/(\d+(?:\.\d+)?)\s*(?:USD|\$)/i))) out.cost_usd = +m[1];
+  let minutes = 0, found = false;
+  if ((m = t.match(/(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?\b/i))) { minutes += +m[1] * 60; found = true; }
+  if ((m = t.match(/(\d+(?:\.\d+)?)\s*(?:min(?:utes?|s)?|m)\b(?!\s*(?:in|out|tokens?))/i))) { minutes += +m[1]; found = true; }
+  if (found) out.minutes = Math.round(minutes * 10) / 10;
+  return out;
 }
