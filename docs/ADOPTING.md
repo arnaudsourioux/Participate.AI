@@ -8,9 +8,9 @@ The platform repository (`arnaudsourioux/participate.ai`, called *the platform* 
 
 - A GitHub repository you administer, with **Actions enabled** (Settings > Actions > General).
 - **Workflow permissions**: the callers declare their own `permissions:`, so the default can stay *Read repository contents*. Do not grant more by default.
-- **Fork pull requests**: under *Approval for running fork pull request workflows*, keep *Require approval for first-time contributors* (the default). You approve the first run of each new contributor; the `contrib-ai/task` check reports after that run.
+- **Fork pull requests**: under *Approval for running fork pull request workflows from contributors*, choose *Require approval for first-time contributors* or stricter (the option *... who are new to GitHub* lets any older account run workflows without approval). You approve the first run of each new contributor; the `contrib-ai/task` check reports after that run.
 - Node.js 20 or later and the [GitHub CLI](https://cli.github.com/) (`gh auth login`) on the machine you run the commands from.
-- Get the tools once, pinned to the release you will install (replace `v0.1.0` with the latest release):
+- Get the tools once, pinned to the release you will install (replace `v0.1.0` with the [latest release](https://github.com/arnaudsourioux/participate.ai/releases)):
 
 ```sh
 git clone --branch v0.1.0 https://github.com/arnaudsourioux/participate.ai ~/contrib-ai
@@ -48,7 +48,7 @@ It writes:
 Then edit `.contrib-ai.yml`:
 
 - `category`: `open-source`, `civic`, `general-interest` or `research` (shown in the catalogue).
-- `paths.allow` / `paths.deny`: default scope of task PRs. Keep `.github/**`, `.contrib-ai.yml` and `LICENSE` denied: changes there stay maintainer work.
+- `paths.allow` / `paths.deny`: default scope of task PRs. Keep `.github/**` and `.contrib-ai.yml` denied (the defaults) and add files such as `LICENSE` that must stay maintainer work.
 - `verifier`: the command that proves a change works (your test suite).
 - `lease`, `review`, `metadata.mode`: defaults are fine to start; see the comments in the file.
 
@@ -61,7 +61,7 @@ contrib labels   # creates task, task:proposed, contrib:claimed
 contrib doctor   # validates .contrib-ai.yml and the labels; exit 1 if a check fails
 ```
 
-Fix what `doctor` reports and run it again until every line is `ok`.
+Both commands work on GitHub, not on your clone: `doctor` reads `.contrib-ai.yml` from the default branch, so push it there first. Fix what `doctor` reports and run it again until every line starts with `ok`.
 
 In your branch protection or ruleset for the default branch, require the `contrib-ai/task` status and your own CI. This is what blocks a PR from someone who does not hold the task, or that touches files outside the task's allowed paths.
 
@@ -77,7 +77,7 @@ A good task fits in one PR and a few hours of agent work, and has these sections
 - `### Allowed paths`: one glob per line (`src/**`, not `src/`: a bare directory matches nothing). The PR check refuses files outside them.
 - `### Context`: links, dependencies on other tasks.
 
-To create many tasks at once, write one Markdown file per task (title on the first `# ` line) and run `contrib seed <dir> --dry-run`, then `contrib seed <dir>`. Issues whose title already exists are skipped. Examples: [`docs/seed-tasks/`](seed-tasks/).
+To create many tasks at once, write one Markdown file per task (first line `# <title>`, then at least `### Spec` and `### Acceptance criteria`; `README.md` is ignored) and run `contrib seed <dir> --dry-run`, then `contrib seed <dir>`. Issues whose title already exists (open or closed) are skipped; created issues get the `task` label, and the labels are created if missing. Examples: [`docs/seed-tasks/`](seed-tasks/).
 
 Contributors then comment `/claim`, work on a fork, and open a PR with the metadata block; you review and merge as usual. The workflow is described for them in `AGENT.md`.
 
