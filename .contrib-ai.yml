@@ -5,6 +5,8 @@ lease:
   extend_minutes: 120          # each /heartbeat
   max_hours: 12                # hard limit per reservation
   max_active: 3                # tasks held at once per account
+review:
+  stale_days: 7               # free a task whose PR has no push or reply this long after changes were requested
 metadata:
   mode: warn                   # warn = flag PRs without the block, block = fail the status
 paths:
