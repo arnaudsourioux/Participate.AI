@@ -44,12 +44,13 @@ export async function reconcileIssue(gh, repo, number, { now = new Date(), confi
     await reply(gh, repo, number, c, r.ok, r.message);
   }
   if (issue.state !== 'open' && state.lease) state = { ...state, lease: null, pr: null };
+  if (!!state.closed !== (issue.state !== 'open')) state = { ...state, closed: issue.state !== 'open' };
   // A missed "closed" PR event would freeze the task forever: check the linked PR is still open.
   if (state.pr) {
     const pr = await gh.get(`/repos/${repo}/pulls/${state.pr}`).catch(() => null);
     if (pr && pr.state !== 'open') {
       const event = pr.merged_at ? `merged PR #${pr.number}` : `PR #${pr.number} closed without merge`;
-      state = { ...state, lease: null, pr: null, history: [...state.history, { at: now.toISOString(), user: pr.user?.login || 'unknown', event }].slice(-20) };
+      state = { ...state, lease: null, pr: null, ...(pr.merged_at ? { done: { pr: pr.number, user: pr.user?.login || 'unknown' } } : {}), history: [...state.history, { at: now.toISOString(), user: pr.user?.login || 'unknown', event }].slice(-20) };
     }
   }
   state = expire(state, now).state;
@@ -112,7 +113,9 @@ export async function closedPR(gh, repo, pr, { now = new Date() } = {}) {
   const ctx = await loadState(gh, repo, meta.task).catch(() => null);
   if (!ctx || ctx.state.pr !== pr.number) return;
   const event = pr.merged_at ? `merged PR #${pr.number}` : `PR #${pr.number} closed without merge`;
-  const state = { ...ctx.state, lease: null, pr: null, history: [...ctx.state.history, { at: now.toISOString(), user: pr.user.login, event }].slice(-20) };
+  // A merged task PR carries "Closes #n" (required by the check), so GitHub closes the issue.
+  const done = pr.merged_at ? { done: { pr: pr.number, user: pr.user.login }, closed: true } : {};
+  const state = { ...ctx.state, lease: null, pr: null, ...done, history: [...ctx.state.history, { at: now.toISOString(), user: pr.user.login, event }].slice(-20) };
   await saveState(gh, repo, meta.task, ctx.stateComment, state);
   const issue = await gh.get(`/repos/${repo}/issues/${meta.task}`);
   await setClaimedLabel(gh, repo, meta.task, false, issue.labels);

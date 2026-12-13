@@ -17,7 +17,7 @@ Open tasks are open issues labelled `task` and not labelled `contrib:claimed`:
 With `gh`: `gh issue list -R <owner>/<repo> -l task --search "-label:contrib:claimed"`
 
 ## 2. Reserve it
-Comment exactly `/claim` on the issue. Within a minute or two the repository answers:
+Comment exactly `/claim` on the issue (type the whole word: GitHub's "/" menu only lists its own commands, not this one). Within a minute or two the repository answers:
 - 👍 on your comment and a **Task status** comment naming you: the task is yours until the time shown.
 - 👎 and a reply "refused: …": someone holds it or you reached the limit of active tasks. Pick another one.
 
