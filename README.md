@@ -40,11 +40,12 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) to contribute to this repository.
 npm ci --prefix tools/contrib
 npm test --prefix tools/contrib
 npm test --prefix tools/budget-proxy
+node tools/docs-check/bin/docs-check.mjs   # links, anchors, code/docs consistency
 node tools/coverage/check.mjs      # all tests with coverage; fails if coverage drops
 ```
 
 ## Status
-Milestones E1-E2 run on this repository: tasks, reservation, PR check, expiry sweep, registry and catalogue were tested end to end on GitHub with two accounts (2026-12-13). Peer review is available and off by default. The budget proxy (`tools/budget-proxy/`, milestone E3a) is in progress and not audited. E0 (first external project) has started: the platform workflows are reusable by other repositories (`workflow_call`, #50; first tag `v0.1.0` pending); installer and adoption guide (#42, #43) and a complete contributor flow from the MCP server (#44-#49). No external contributors yet.
+Milestones E1-E2 run on this repository: tasks, reservation, PR check, expiry sweep, registry and catalogue were tested end to end on GitHub with two accounts (2026-12-13). Peer review is available and off by default. A documentation CI checks links, Mermaid diagrams and that docs name every MCP tool, CLI subcommand, config key and proxy variable. The budget proxy (`tools/budget-proxy/`, milestone E3a) is in progress and not audited. E0 (first external project) has started: the platform workflows are reusable by other repositories (`workflow_call`, #50; first tag `v0.1.0` pending); installer and adoption guide (#42, #43) and a complete contributor flow from the MCP server (#44-#49). No external contributors yet.
 
 ## License
 Apache 2.0 (`LICENSE`), provisional. The license of a future hosted orchestrator is still open.

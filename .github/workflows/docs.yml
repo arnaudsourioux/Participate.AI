@@ -1,0 +1,57 @@
+name: docs
+# Documentation checks (tools/docs-check). Read-only token, no secrets. Not a required status.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * 1'   # weekly external link check
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docs-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      # Internal links and anchors, and MCP tools, CLI subcommands, config keys and proxy variables documented.
+      - run: node tools/docs-check/bin/docs-check.mjs
+  mermaid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: node tools/docs-check/bin/docs-check.mjs --mermaid-out "$RUNNER_TEMP/mermaid"
+      # Renders every block with the runner's Chrome; a syntax error fails the job with the file and line in the name.
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: '1'
+        run: |
+          echo '{"executablePath":"/usr/bin/google-chrome","args":["--no-sandbox"]}' > "$RUNNER_TEMP/puppeteer.json"
+          status=0
+          for f in "$RUNNER_TEMP"/mermaid/*.mmd; do
+            [ -e "$f" ] || continue
+            if npx --yes @mermaid-js/mermaid-cli@12.2.0 -q -p "$RUNNER_TEMP/puppeteer.json" -i "$f" -o "${f%.mmd}.svg"; then
+              echo "rendered $(basename "$f")"
+            else
+              echo "::error::Mermaid block does not render: $(basename "$f" .mmd)"; status=1
+            fi
+          done
+          exit $status
+  external-links:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      # Report only: never runs on PRs, so an unreachable site cannot block a merge.
+      - run: node tools/docs-check/bin/docs-check.mjs --external
