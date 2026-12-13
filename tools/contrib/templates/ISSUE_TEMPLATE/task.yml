@@ -1,0 +1,31 @@
+name: Task proposal
+description: Propose a task that an AI-assisted contributor can complete in one PR. A maintainer validates it by replacing the label task:proposed with task.
+labels: ["task:proposed"]
+body:
+  - type: textarea
+    id: spec
+    attributes:
+      label: Spec
+      description: What must be done, precisely. One PR should be enough.
+    validations: { required: true }
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checkable list. The reviewer answers "fix" or "accept" against it.
+    validations: { required: true }
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: Command or procedure that proves it works (defaults to the verifier in .contrib-ai.yml).
+  - type: textarea
+    id: paths
+    attributes:
+      label: Allowed paths
+      description: One glob per line. Files outside are rejected by the PR check. Leave empty for the project default.
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Links, related issues, prerequisites.

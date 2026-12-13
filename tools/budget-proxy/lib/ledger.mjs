@@ -6,6 +6,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const JOURNAL = 'journal.jsonl';
+const LOCK = 'journal.lock';
+
+// Lock files held by this process (path -> content written), removed on normal exit. One listener for all ledgers.
+const held = new Map();
+// Remove a lock only if it still holds our content: an operator may have deleted it and another proxy taken it.
+function unlock(file, mine) {
+  try { if (fs.readFileSync(file, 'utf8') === mine) fs.unlinkSync(file); } catch {}
+  held.delete(file);
+}
+process.on('exit', () => { for (const [f, mine] of held) unlock(f, mine); });
 
 /** USD -> integer micro-dollars, rounded up (a reservation is never under-counted). */
 export function toMicros(usd) {
@@ -18,10 +28,14 @@ export const toUsd = (micros) => micros / 1e6;
  * Open (or create) the ledger in `dir`.
  * The cap is written in the first journal line; opening with another cap fails closed.
  * `acceptBreach: true` records that an operator reviewed a breach and lets the ledger work again.
+ * One process per directory: `journal.lock` (created with `wx`) holds the owner's pid and start time.
+ * If it exists, the ledger fails closed; a stale lock is never removed automatically.
  */
 export function openLedger({ dir, capUsd, acceptBreach = false }) {
   const cap = toMicros(capUsd);
   const file = path.join(dir, JOURNAL);
+  const lockFile = path.join(dir, LOCK);
+  let lockContent = null;
   const open = new Map(); // id -> reserved micros
   const seen = new Set();
   let spent = 0;
@@ -45,6 +59,7 @@ export function openLedger({ dir, capUsd, acceptBreach = false }) {
 
   try {
     fs.mkdirSync(dir, { recursive: true });
+    lock();
     const exists = fs.existsSync(file);
     const text = exists ? fs.readFileSync(file, 'utf8') : '';
     fd = fs.openSync(file, 'a');
@@ -54,7 +69,23 @@ export function openLedger({ dir, capUsd, acceptBreach = false }) {
       replay(text);
     }
   } catch (e) {
-    fail(`journal unreadable: ${e.message}`);
+    fail(e.locked ? e.message : `journal unreadable: ${e.message}`);
+  }
+
+  function lock() {
+    const content = JSON.stringify({ pid: process.pid, started: new Date().toISOString(), nonce: Math.random().toString(36).slice(2) }) + '\n';
+    try {
+      fs.writeFileSync(lockFile, content, { flag: 'wx' });
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let owner = 'unknown';
+      try { owner = String(JSON.parse(fs.readFileSync(lockFile, 'utf8')).pid); } catch {}
+      const err = new Error(`journal locked by ${lockFile} (pid ${owner}); another proxy may use this directory. Delete the file only after checking that no proxy runs`);
+      err.locked = true;
+      throw err;
+    }
+    lockContent = content;
+    held.set(lockFile, content);
   }
 
   function replay(text) {
@@ -122,6 +153,10 @@ export function openLedger({ dir, capUsd, acceptBreach = false }) {
         remaining_usd: toUsd(Math.max(0, cap - spent - reserved)), state, reason: state === 'failed' ? reason : undefined,
       };
     },
-    close() { if (fd !== null) { try { fs.closeSync(fd); } catch {} fd = null; } },
+    /** Close the journal and release the lock (only if this ledger holds it). */
+    close() {
+      if (fd !== null) { try { fs.closeSync(fd); } catch {} fd = null; }
+      if (lockContent !== null) { unlock(lockFile, lockContent); lockContent = null; }
+    },
   };
 }

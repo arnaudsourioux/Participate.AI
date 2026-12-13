@@ -85,7 +85,9 @@ test('actual cost above the reservation blocks the ledger until acknowledged', (
   assert.equal(l.settle('a', 0.2).breached, true);
   assert.equal(l.reserve('b', 0.1).ok, false);
   l.close();
-  assert.equal(openLedger({ dir, capUsd: 1 }).reserve('b', 0.1).ok, false, 'still blocked after restart');
+  const l2 = openLedger({ dir, capUsd: 1 });
+  assert.equal(l2.reserve('b', 0.1).ok, false, 'still blocked after restart');
+  l2.close();
   const l3 = openLedger({ dir, capUsd: 1, acceptBreach: true });
   assert.equal(l3.reserve('b', 0.1).ok, true);
 });
@@ -175,4 +177,82 @@ test('an empty journal file is initialised like a new one', () => {
   const l = openLedger({ dir, capUsd: 1 });
   assert.equal(l.status().state, 'ok');
   assert.equal(fs.readFileSync(journal(dir), 'utf8'), '{"t":"cap","cap":1000000}\n');
+});
+
+const lockFile = (dir) => path.join(dir, 'journal.lock');
+
+test('lock: a second open on the same directory fails closed until the first is closed', () => {
+  const dir = tmp();
+  const l = openLedger({ dir, capUsd: 1 });
+  assert.equal(JSON.parse(fs.readFileSync(lockFile(dir), 'utf8')).pid, process.pid);
+  assert.equal(l.reserve('a', 0.6).ok, true);
+  const l2 = openLedger({ dir, capUsd: 1 });
+  assert.equal(l2.status().state, 'failed');
+  assert.match(l2.status().reason, new RegExp(`journal locked by .*journal\\.lock \\(pid ${process.pid}\\)`));
+  assert.equal(l2.reserve('b', 0.6).ok, false, 'the second ledger cannot spend the same cap again');
+  l2.close(); // a refused ledger must not release the lock it does not hold
+  assert.ok(fs.existsSync(lockFile(dir)));
+  assert.equal(openLedger({ dir, capUsd: 1 }).status().state, 'failed', 'still locked');
+  l.close();
+  assert.ok(!fs.existsSync(lockFile(dir)), 'close removes the lock');
+  const l3 = openLedger({ dir, capUsd: 1 });
+  assert.equal(l3.status().state, 'ok');
+  assert.equal(l3.status().spent_usd, 0.6, 'open reservation counted as spent after reopen');
+  l3.close();
+});
+
+test('lock: a leftover lock file blocks with a clear reason, also when unreadable', () => {
+  const dir = tmp();
+  fs.writeFileSync(lockFile(dir), '{"pid":4242,"started":"2026-01-01T00:00:00Z"}\n');
+  assert.match(openLedger({ dir, capUsd: 1 }).status().reason, /journal locked by .*journal\.lock \(pid 4242\).*no proxy runs/);
+  assert.ok(!fs.existsSync(journal(dir)), 'the journal is not touched while locked');
+  fs.writeFileSync(lockFile(dir), 'garbage');
+  assert.match(openLedger({ dir, capUsd: 1 }).status().reason, /pid unknown/);
+  fs.unlinkSync(lockFile(dir)); // operator clears the stale lock
+  const l = openLedger({ dir, capUsd: 1 });
+  assert.equal(l.status().state, 'ok');
+  fs.unlinkSync(lockFile(dir)); // removed under a running ledger: close still succeeds
+  const other = openLedger({ dir, capUsd: 1 }); // and another ledger takes the directory
+  assert.equal(other.status().state, 'ok');
+  l.close();
+  assert.ok(fs.existsSync(lockFile(dir)), 'close never removes a lock it no longer owns');
+  other.close();
+  assert.ok(!fs.existsSync(lockFile(dir)));
+});
+
+// Covers the non-EEXIST branch of lock(). Without it the branch is only reported by
+// some test processes, so merged coverage changed between runs (flaky threshold).
+test('lock: a lock file that cannot be created fails closed and leaves no journal', (t) => {
+  const dir = tmp();
+  const real = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).endsWith('journal.lock')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return real.call(fs, file, ...rest);
+  });
+  const l = openLedger({ dir, capUsd: 1 });
+  assert.equal(l.status().state, 'failed');
+  assert.match(l.status().reason, /journal unreadable: EACCES/);
+  assert.equal(l.reserve('a', 0.1).ok, false);
+  assert.ok(!fs.existsSync(journal(dir)) && !fs.existsSync(lockFile(dir)));
+  l.close();
+});
+
+test('property: concurrent ledgers on one directory never exceed the cap together', () => {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  for (let run = 0; run < 200; run++) {
+    const dir = tmp();
+    const capUsd = 1;
+    const ledgers = [openLedger({ dir, capUsd }), openLedger({ dir, capUsd })];
+    let granted = 0;
+    for (let step = 0; step < 30; step++) {
+      const i = rnd() < 0.5 ? 0 : 1;
+      if (rnd() < 0.1) { ledgers[i].close(); ledgers[i] = openLedger({ dir, capUsd }); }
+      const amt = Math.round(rnd() * 0.4 * 1e6) / 1e6;
+      if (ledgers[i].reserve(`r${run}-${step}`, amt).ok) granted += toMicros(amt);
+      assert.ok(granted <= toMicros(capUsd), `run ${run} step ${step}: ${granted}`);
+    }
+    for (const l of ledgers) l.close();
+    fs.rmSync(dir, { recursive: true });
+  }
 });

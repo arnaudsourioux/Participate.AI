@@ -141,6 +141,9 @@ export const META_FIELDS = ['Task', 'Contributor', 'Organization', 'Agent', 'Mod
 export const COMPUTE = ['api', 'subscription', 'local', 'rented']; // optional field
 const REQUIRED = ['Task', 'Contributor', 'Agent', 'Model', 'Effort', 'Effort-Source'];
 
+/** Without a closing keyword the merged PR leaves the task issue open and the task shows as open again. */
+export const closingError = (task) => `PR body must contain "Closes #${task}" (add the line \`Closes #${task}\` to the PR body)`;
+
 export function parseMetadata(body = '') {
   const fields = {};
   for (const line of body.split(/\r?\n/)) {
@@ -156,8 +159,9 @@ export function parseMetadata(body = '') {
   const task = fields.Task ? Number((fields.Task.match(/#?(\d+)/) || [])[1]) || null : null;
   if (fields.Task && !task) errors.push('Task must be an issue number like #12');
   const closes = [...body.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi)].map((m) => Number(m[1]));
-  if (task && !closes.includes(task)) errors.push(`PR body must contain "Closes #${task}"`);
-  return { fields, task, errors };
+  // Not a metadata error: checkPullRequest blocks on it in every mode (see closingError).
+  const closing = task && !closes.includes(task) ? closingError(task) : null;
+  return { fields, task, errors, closing };
 }
 
 // ---- evidence (format borrowed from Open Task Relay, MIT) ---------------------
@@ -200,7 +204,12 @@ export function taskPaths(issueBody = '') {
 /** Full PR verdict, given facts fetched by the caller. */
 export function checkPullRequest({ body, author, files, state, issueOpen, isTaskIssue, config, issueBody }) {
   const meta = parseMetadata(body);
+  // No Task line at all: a maintainer PR. Metadata is optional there, so report nothing.
+  // A Task line that is present but invalid or malformed (empty, "**Task:** #5", "Task : #5")
+  // keeps its errors, so the contributor learns the task was not linked.
+  if (!('Task' in meta.fields) && !/^[\s>*_`]*task[\s*_`]*:/im.test(body)) meta.errors = [];
   const errors = [...meta.errors];
+  if (meta.closing) errors.push(meta.closing);
   if (meta.task) {
     if (!isTaskIssue) errors.push(`#${meta.task} is not a task issue`);
     else if (!issueOpen) errors.push(`task #${meta.task} is closed`);
@@ -223,6 +232,31 @@ export function checkPullRequest({ body, author, files, state, issueOpen, isTask
 }
 
 // ---- registry --------------------------------------------------------------
+
+const REPO_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * Validate the catalogue list (catalogue/repos.json): a sorted array of unique `owner/name` strings.
+ * Returns the list; throws with every problem found, so a bad registration PR fails before any API call.
+ */
+export function validateRepoList(json) {
+  if (!Array.isArray(json)) throw new Error('repos.json: expected an array of "owner/name" strings');
+  const errors = [];
+  const seen = new Set();
+  json.forEach((r, i) => {
+    if (typeof r !== 'string') errors.push(`entry ${i}: expected a string, got ${r === null ? 'null' : typeof r}`);
+    else if (!REPO_NAME.test(r) || r.split('/')[1].replace(/\./g, '') === '') errors.push(`entry ${i}: "${r}" is not "owner/name"`);
+    else if (seen.has(r.toLowerCase())) errors.push(`entry ${i}: "${r}" is listed twice`);
+    else seen.add(r.toLowerCase());
+  });
+  if (!errors.length) {
+    const sorted = [...json].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase(), 'en'));
+    const at = json.findIndex((r, i) => r !== sorted[i]);
+    if (at >= 0) errors.push(`entry ${at}: list is not sorted ("${json[at]}" should come after "${sorted[at]}")`);
+  }
+  if (errors.length) throw new Error(`repos.json: ${errors.join('; ')}`);
+  return json;
+}
 
 export function registryEntry(repo, pr) {
   const { fields, task } = parseMetadata(pr.body || '');

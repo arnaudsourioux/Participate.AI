@@ -39,7 +39,7 @@ const prBody = (task, who) => `Closes #${task}\n\nTask: #${task}\nContributor: @
 
 test('usage errors exit with code 2', async () => {
   const none = await run([], { GITHUB_REPOSITORY: '' });
-  assert.equal(none.code, 2); assert.match(none.stderr, /usage: contrib issue/);
+  assert.equal(none.code, 2); assert.match(none.stderr, /usage: contrib <command>/);
   const noRepo = await run(['sweep'], { GITHUB_REPOSITORY: '' });
   assert.equal(noRepo.code, 2); assert.match(noRepo.stderr, /set GITHUB_REPOSITORY/);
   assert.equal((await run(['bogus'])).code, 2);
@@ -92,6 +92,16 @@ test('seed: dry run creates nothing, then one issue per seed file', async () => 
   const real = await run(['seed', SEEDS]);
   assert.equal(real.stdout.match(/created #/g).length, files.length);
   assert.equal((await run(['seed', SEEDS])).stdout.match(/skip \(exists\)/g).length, files.length, 'idempotent');
+});
+
+test('registry: an invalid repos.json exits 1 with the validation message before any API call', async () => {
+  const list = path.join(tmp, 'bad-repos.json'); fs.writeFileSync(list, JSON.stringify(['z/z', 'a/a', 'not a repo']));
+  const before = fake.requests.length;
+  const r = await run(['registry', path.join(tmp, 'never'), list]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /repos.json: entry 2: "not a repo" is not "owner\/name"/);
+  assert.equal(fake.requests.length, before, 'no API call');
+  assert.equal(fs.existsSync(path.join(tmp, 'never')), false);
 });
 
 test('registry: full scan, extra repos list, incremental from a file, unusable previous falls back', async () => {

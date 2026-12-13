@@ -145,6 +145,10 @@ export async function checkPR(gh, repo, pr, { now = new Date(), config } = {}) {
   if (issues.length || verdict.meta.task) {
     if (mine) { if (mine.body !== text) await gh.req('PATCH', `/repos/${repo}/issues/comments/${mine.id}`, { body: text }); }
     else await gh.req('POST', `/repos/${repo}/issues/${pr.number}/comments`, { body: text });
+  } else if (mine) {
+    // The Task line was removed: say so instead of leaving an outdated verdict.
+    const none = `**contrib-ai check: no task linked.** This PR is not checked against a task.\n<!-- ${CHECK_MARKER} -->`;
+    if (mine.body !== none) await gh.req('PATCH', `/repos/${repo}/issues/comments/${mine.id}`, { body: none });
   }
 
   // Link: a valid PR from the holder freezes the lease until the PR is closed.

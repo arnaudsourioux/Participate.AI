@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize, reviewEntries, globToRegExp, reviewStatus, applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
+import { summarize, reviewEntries, globToRegExp, reviewStatus, applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry, validateRepoList } from '../lib/core.mjs';
+import { readFileSync } from 'node:fs';
 
 const config = mergeConfig({});
 const t0 = new Date('2026-12-14T10:00:00Z');
@@ -53,7 +54,8 @@ test('metadata parsing', () => {
   assert.deepEqual(m.errors, []);
   assert.equal(m.task, 3);
   assert.equal(m.fields.Organization, 'Acme');
-  assert.match(parseMetadata('Task: #3\n').errors.join(), /Closes #3/);
+  assert.match(parseMetadata('Task: #3\n').closing, /Closes #3/);
+  assert.equal(parseMetadata('Task: #3\n').errors.some((e) => /Closes/.test(e)), false, 'not a metadata error');
   assert.match(parseMetadata(body().replace('declared', 'guessed')).errors.join(), /Effort-Source/);
   assert.deepEqual(parseMetadata(body() + 'Compute: local\n').errors, []);
   assert.match(parseMetadata(body() + 'Compute: cloud\n').errors.join(), /Compute/);
@@ -70,10 +72,18 @@ test('PR verdict', () => {
   assert.equal(checkPullRequest(base).ok, true);
   assert.equal(checkPullRequest({ ...base, author: 'bob' }).blocking, true);
   assert.equal(checkPullRequest({ ...base, files: ['.github/workflows/x.yml'] }).blocking, true);
-  // maintainer PR without any block: warning only, never blocked, scope not applied
-  const plain = checkPullRequest({ ...base, body: 'refactor', files: ['.github/x.yml'] });
-  assert.equal(plain.ok, false); assert.equal(plain.blocking, false);
-  assert.equal(checkPullRequest({ ...base, body: 'refactor', config: mergeConfig({ metadata: { mode: 'block' } }) }).blocking, true);
+  // maintainer PR without a Task line: no metadata errors, never blocked, scope not applied (#57)
+  const plain = checkPullRequest({ ...base, body: 'refactor\nAgent: x', files: ['.github/x.yml'] });
+  assert.deepEqual([plain.ok, plain.blocking, plain.errors, plain.warnings], [true, false, [], []]);
+  const blockMode = checkPullRequest({ ...base, body: 'refactor', config: mergeConfig({ metadata: { mode: 'block' } }) });
+  assert.deepEqual([blockMode.ok, blockMode.blocking], [true, false]);
+  // a Task line that is present but invalid keeps its errors
+  const bad = checkPullRequest({ ...base, body: 'Task: abc' });
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(), /Task must be an issue number/);
+  assert.match(bad.errors.join(), /missing field Contributor/);
+  // a malformed Task line is not a maintainer PR: the contributor is told the task is missing
+  for (const body of ['Task:', '**Task:** #5', 'Task : #5']) assert.match(checkPullRequest({ ...base, body }).errors.join(), /missing field Task/, body);
 });
 
 test('evidence section (warning only)', () => {
@@ -251,8 +261,8 @@ test('metadata: bad task number, case-insensitive keys, first value wins, closin
   assert.match(parseMetadata('Task: soon\n').errors.join(), /issue number/);
   const m = parseMetadata('task: #4\nTASK: #5\nFixes #4\ncontributor: @a\nagent: x\nmodel: y\neffort: unknown\neffort-source: Measured');
   assert.deepEqual([m.task, m.errors], [4, []]);
-  for (const kw of ['Close', 'closed', 'fix', 'Fixed', 'resolves', 'Resolved']) assert.equal(parseMetadata(body().replace('Closes #3', `${kw} #3`)).errors.length, 0, kw);
-  assert.match(parseMetadata(body().replace('Closes #3', 'Closes #33')).errors.join(), /Closes #3/);
+  for (const kw of ['Close', 'closed', 'fix', 'Fixed', 'resolves', 'Resolved']) assert.equal(parseMetadata(body().replace('Closes #3', `${kw} #3`)).closing, null, kw);
+  assert.match(parseMetadata(body().replace('Closes #3', 'Closes #33')).closing, /Closes #3/);
   assert.deepEqual(parseMetadata('').errors, ['missing field Task', 'missing field Contributor', 'missing field Agent', 'missing field Model', 'missing field Effort', 'missing field Effort-Source']);
 });
 
@@ -285,6 +295,23 @@ test('PR verdict: closed task, non-task issue, unreserved task, wrong Contributo
   const noEffort = { ...base, body: body().replace(/Effort: .*\n/, '') };
   assert.deepEqual([checkPullRequest(noEffort).ok, checkPullRequest(noEffort).blocking], [false, false]);
   assert.equal(checkPullRequest({ ...noEffort, config: mergeConfig({ metadata: { mode: 'block' } }) }).blocking, true);
+});
+
+test('checkPullRequest: a task PR without "Closes #n" blocks in every metadata mode', () => {
+  const state = { ...emptyState(), lease: { user: 'alice' } };
+  const base = { body: body(), author: 'alice', files: ['src/a.js'], state, issueOpen: true, isTaskIssue: true, config, issueBody: '' };
+  const noClose = { ...base, body: body().replace('Closes #3\n', '') };
+  for (const mode of ['warn', 'block']) {
+    const cfg = mergeConfig({ metadata: { mode } });
+    const v = checkPullRequest({ ...noClose, config: cfg });
+    assert.equal(v.blocking, true, mode);
+    assert.match(v.errors.join('; '), /add the line `Closes #3` to the PR body/, mode);
+    assert.equal(checkPullRequest({ ...base, config: cfg }).blocking, false, `${mode}: with Closes #3`);
+  }
+  // a PR without a Task: line has no task to close: unaffected
+  const plain = checkPullRequest({ ...base, body: 'refactor, see #3', files: ['.github/x.yml'] });
+  assert.equal(plain.blocking, false);
+  assert.equal(plain.errors.some((e) => /Closes/.test(e)), false);
 });
 
 test('mergeConfig: sections merge one level deep, scalars and lists replace', () => {
@@ -332,4 +359,24 @@ test('reviewEntries: only done reviews of the merged PR', () => {
   assert.deepEqual(reviewEntries('o/r', pr, 1, { ...state, reviewsFor: 6 }), []);
   assert.deepEqual(reviewEntries('o/r', pr, 1, null), []);
   assert.deepEqual(reviewEntries('o/r', pr, 1, { reviewsFor: 7 }), []);
+});
+
+test('validateRepoList: valid and empty lists are returned as is', () => {
+  assert.deepEqual(validateRepoList([]), []);
+  const ok = ['acme/Site', 'beta-org/x.y_z', 'Zed/repo'];
+  assert.equal(validateRepoList(ok), ok);
+});
+
+test('validateRepoList: refuses non-arrays, other value types, bad formats, duplicates and unsorted lists', () => {
+  for (const v of [null, {}, 'o/r', 3]) assert.throws(() => validateRepoList(v), /expected an array/);
+  assert.throws(() => validateRepoList(['o/r', 3, null]), /entry 1: expected a string, got number; entry 2: expected a string, got null/);
+  for (const bad of ['o', 'o/r/x', '/r', 'o/', '-o/r', 'o r/x', 'o/..', 'https://github.com/o/r', 'o/r '])
+    assert.throws(() => validateRepoList([bad]), new RegExp(`"${bad.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}" is not "owner/name"`), bad);
+  assert.throws(() => validateRepoList(['a/b', 'A/B']), /entry 1: "A\/B" is listed twice/);
+  assert.throws(() => validateRepoList(['b/x', 'a/x']), /entry 0: list is not sorted \("b\/x" should come after "a\/x"\)/);
+});
+
+test('catalogue/repos.json of this repository is valid', () => {
+  const list = JSON.parse(readFileSync(new URL('../../../catalogue/repos.json', import.meta.url), 'utf8'));
+  assert.deepEqual(validateRepoList(list), list);
 });

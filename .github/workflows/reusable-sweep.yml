@@ -1,0 +1,34 @@
+name: contrib-ai sweep (reusable)
+# Reusable (on: workflow_call). Triggers, permissions and the contrib-ai-state concurrency group stay in the caller.
+# The token is the caller's GITHUB_TOKEN, limited to the permissions the caller grants.
+on:
+  workflow_call:
+    inputs:
+      node_version:
+        type: string
+        default: "22"
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Only the platform tools are checked out, never the caller repository (and never PR code).
+      # job.workflow_repository and job.workflow_sha name this reusable workflow's own source, so the tools
+      # are the same commit the caller pinned in `uses:` and no caller input can choose what code runs.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .contrib-ai-tools
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with: { node-version: "${{ inputs.node_version }}" }
+      - run: npm ci --prefix .contrib-ai-tools/tools/contrib --omit=dev --ignore-scripts
+      - run: node .contrib-ai-tools/tools/contrib/bin/contrib.mjs sweep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
