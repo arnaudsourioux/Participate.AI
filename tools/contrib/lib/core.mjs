@@ -233,6 +233,31 @@ export function checkPullRequest({ body, author, files, state, issueOpen, isTask
 
 // ---- registry --------------------------------------------------------------
 
+const REPO_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * Validate the catalogue list (catalogue/repos.json): a sorted array of unique `owner/name` strings.
+ * Returns the list; throws with every problem found, so a bad registration PR fails before any API call.
+ */
+export function validateRepoList(json) {
+  if (!Array.isArray(json)) throw new Error('repos.json: expected an array of "owner/name" strings');
+  const errors = [];
+  const seen = new Set();
+  json.forEach((r, i) => {
+    if (typeof r !== 'string') errors.push(`entry ${i}: expected a string, got ${r === null ? 'null' : typeof r}`);
+    else if (!REPO_NAME.test(r) || r.split('/')[1].replace(/\./g, '') === '') errors.push(`entry ${i}: "${r}" is not "owner/name"`);
+    else if (seen.has(r.toLowerCase())) errors.push(`entry ${i}: "${r}" is listed twice`);
+    else seen.add(r.toLowerCase());
+  });
+  if (!errors.length) {
+    const sorted = [...json].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase(), 'en'));
+    const at = json.findIndex((r, i) => r !== sorted[i]);
+    if (at >= 0) errors.push(`entry ${at}: list is not sorted ("${json[at]}" should come after "${sorted[at]}")`);
+  }
+  if (errors.length) throw new Error(`repos.json: ${errors.join('; ')}`);
+  return json;
+}
+
 export function registryEntry(repo, pr) {
   const { fields, task } = parseMetadata(pr.body || '');
   return {

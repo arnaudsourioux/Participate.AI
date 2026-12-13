@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summarize, reviewEntries, globToRegExp, reviewStatus, applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
+import { summarize, reviewEntries, globToRegExp, reviewStatus, applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry, validateRepoList } from '../lib/core.mjs';
+import { readFileSync } from 'node:fs';
 
 const config = mergeConfig({});
 const t0 = new Date('2026-12-14T10:00:00Z');
@@ -358,4 +359,24 @@ test('reviewEntries: only done reviews of the merged PR', () => {
   assert.deepEqual(reviewEntries('o/r', pr, 1, { ...state, reviewsFor: 6 }), []);
   assert.deepEqual(reviewEntries('o/r', pr, 1, null), []);
   assert.deepEqual(reviewEntries('o/r', pr, 1, { reviewsFor: 7 }), []);
+});
+
+test('validateRepoList: valid and empty lists are returned as is', () => {
+  assert.deepEqual(validateRepoList([]), []);
+  const ok = ['acme/Site', 'beta-org/x.y_z', 'Zed/repo'];
+  assert.equal(validateRepoList(ok), ok);
+});
+
+test('validateRepoList: refuses non-arrays, other value types, bad formats, duplicates and unsorted lists', () => {
+  for (const v of [null, {}, 'o/r', 3]) assert.throws(() => validateRepoList(v), /expected an array/);
+  assert.throws(() => validateRepoList(['o/r', 3, null]), /entry 1: expected a string, got number; entry 2: expected a string, got null/);
+  for (const bad of ['o', 'o/r/x', '/r', 'o/', '-o/r', 'o r/x', 'o/..', 'https://github.com/o/r', 'o/r '])
+    assert.throws(() => validateRepoList([bad]), new RegExp(`"${bad.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}" is not "owner/name"`), bad);
+  assert.throws(() => validateRepoList(['a/b', 'A/B']), /entry 1: "A\/B" is listed twice/);
+  assert.throws(() => validateRepoList(['b/x', 'a/x']), /entry 0: list is not sorted \("b\/x" should come after "a\/x"\)/);
+});
+
+test('catalogue/repos.json of this repository is valid', () => {
+  const list = JSON.parse(readFileSync(new URL('../../../catalogue/repos.json', import.meta.url), 'utf8'));
+  assert.deepEqual(validateRepoList(list), list);
 });

@@ -14,11 +14,13 @@ Give `AGENT.md` to your agent (Claude, ChatGPT, Codex, OpenCode, or a local mode
 With the MCP server (Claude Code, Codex), your agent does these steps itself, using your GitHub token. No AI key ever leaves your machine. Setup: see `AGENT.md`.
 
 ## Use contrib-ai on your project (maintainers)
-1. Copy `.github/` (workflows, task form, PR template), `tools/contrib/` and `.contrib-ai.yml` into your repository, then adapt `.contrib-ai.yml` (category, allowed paths, verifier).
-2. Create the labels: `GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=$(gh auth token) node tools/contrib/bin/contrib.mjs labels`. Optionally create tasks from Markdown files with `... contrib.mjs seed <dir>` (see `docs/seed-tasks/`).
+Full guide: [docs/ADOPTING.md](docs/ADOPTING.md) (install, labels, tasks, upgrade, uninstall, catalogue registration). In short:
+
+1. Clone this repository at a release and run `contrib init` in a clone of yours: it writes `.contrib-ai.yml`, thin caller workflows pinned to that release, the task form, the PR template and `AGENT.md`. Adapt `.contrib-ai.yml` (category, allowed paths, verifier), commit and push.
+2. `contrib labels`, then `contrib doctor` (with `GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=$(gh auth token)`).
 3. In branch protection, require the `contrib-ai/task` status and your CI.
-4. Validate a proposal by replacing `task:proposed` with `task`.
-5. For the catalogue: Settings > Pages > Source: GitHub Actions. Other repositories to list go in `catalogue/repos.json`.
+4. Create tasks (issues labelled `task`, or `contrib seed <dir>`, see `docs/seed-tasks/`); validate proposals by replacing `task:proposed` with `task`.
+5. To be listed in the catalogue, open a PR adding `owner/name` to `catalogue/repos.json` here.
 
 Nothing is hosted: everything runs in GitHub Actions. The contribution registry and the catalogue are published to GitHub Pages by `registry.yml`.
 
@@ -45,7 +47,7 @@ node tools/coverage/check.mjs      # all tests with coverage; fails if coverage 
 ```
 
 ## Status
-Milestones E1-E2 run on this repository: tasks, reservation, PR check, expiry sweep, registry and catalogue were tested end to end on GitHub with two accounts (2026-12-13). Peer review is available and off by default. A documentation CI checks links, Mermaid diagrams and that docs name every MCP tool, CLI subcommand, config key and proxy variable. The budget proxy (`tools/budget-proxy/`, milestone E3a) is in progress and not audited. E0 (first external project) has started: the platform workflows are reusable by other repositories (`workflow_call`, #50; first tag `v0.1.0` pending); installer and adoption guide (#42, #43) and a complete contributor flow from the MCP server (#44-#49). No external contributors yet.
+Milestones E1-E2 run on this repository: tasks, reservation, PR check, expiry sweep, registry and catalogue were tested end to end on GitHub with two accounts (2026-12-13). Peer review is available and off by default. A documentation CI checks links, Mermaid diagrams and that docs name every MCP tool, CLI subcommand, config key and proxy variable. The budget proxy (`tools/budget-proxy/`, milestone E3a) is in progress and not audited. E0 (first external project) has started: the platform workflows are reusable by other repositories (`workflow_call`, #50; first tag `v0.1.0` pending), and the installer (`contrib init`, #42) and adoption guide (`docs/ADOPTING.md`, #43) are done. To do: a complete contributor flow from the MCP server (#44-#49). No external contributors yet.
 
 ## License
 Apache 2.0 (`LICENSE`), provisional. The license of a future hosted orchestrator is still open.
