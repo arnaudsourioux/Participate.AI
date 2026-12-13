@@ -7,7 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { client, loadState, openTasks, isPlatform, isBot } from '../lib/github.mjs';
-import { RELEASE_REASONS, LABEL_CLAIMED, isActive, taskPaths } from '../lib/core.mjs';
+import { RELEASE_REASONS, LABEL_CLAIMED, isActive, taskPaths, currentReviews } from '../lib/core.mjs';
 import { getConfig } from '../lib/ops.mjs';
 
 export function createServer({ gh = client(), defaults = (process.env.CONTRIB_REPOS || '').split(',').filter(Boolean), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 10000, pollMax = 12 } = {}) {
@@ -40,11 +40,21 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
 
   server.registerTool('list_tasks', {
     title: 'List open tasks', description: 'Open tasks validated by the maintainers. Reserved ones are flagged.',
-    inputSchema: { repo: repoArg, include_reserved: z.boolean().optional() },
-  }, safe(async ({ repo, include_reserved }) => {
+    inputSchema: { repo: repoArg, include_reserved: z.boolean().optional(), include_reviews: z.boolean().optional().describe('also list tasks whose PR still needs peer reviewers') },
+  }, safe(async ({ repo, include_reserved, include_reviews }) => {
     const r = pick(repo);
-    const tasks = (await openTasks(gh, r)).map((i) => ({ number: i.number, title: i.title, url: i.html_url, reserved: i.labels.some((l) => l.name === LABEL_CLAIMED) }));
-    return text(include_reserved ? tasks : tasks.filter((t) => !t.reserved));
+    const issues = await openTasks(gh, r);
+    const tasks = issues.map((i) => ({ number: i.number, title: i.title, url: i.html_url, reserved: i.labels.some((l) => l.name === LABEL_CLAIMED) }));
+    const list = include_reserved ? tasks : tasks.filter((t) => !t.reserved);
+    if (!include_reviews) return text(list);
+    const needed = (await getConfig(gh, r)).review?.peer_reviews || 0;
+    const reviews = [];
+    if (needed > 0) for (const t of tasks.filter((x) => x.reserved)) {
+      const { state } = await loadState(gh, r, t.number);
+      const taken = currentReviews(state).length;
+      if (state.pr && taken < needed) reviews.push({ number: t.number, title: t.title, pr: state.pr, slots_left: needed - taken });
+    }
+    return text({ tasks: list, need_review: reviews });
   }));
 
   server.registerTool('my_tasks', {
@@ -125,6 +135,23 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     title: 'Give a task back', description: 'Releases your reservation with a structured reason, recorded publicly.',
     inputSchema: { repo: repoArg, number: z.number().int().positive(), reason: z.enum(RELEASE_REASONS), note: z.string().max(500).optional() },
   }, safe(async ({ repo, number, reason, note }) => text(await postAndWait(pick(repo), number, `/release ${reason} ${note || ''}`.trim(), (s) => !s.lease))));
+
+  server.registerTool('claim_review', {
+    title: 'Reserve a peer review', description: 'Posts /claim-review as you on the task issue and waits for the workflow. You cannot review your own PR; the project may require merged PRs of yours first.',
+    inputSchema: { repo: repoArg, number: z.number().int().positive().describe('task issue number'), organization: z.string().max(100).optional() },
+  }, safe(async ({ repo, number, organization }) => {
+    const login = await whoami();
+    const body = organization ? `/claim-review\nOrganization: ${organization}` : '/claim-review';
+    return text(await postAndWait(pick(repo), number, body, (s) => currentReviews(s).some((x) => x.user === login)));
+  }));
+
+  server.registerTool('submit_review', {
+    title: 'Submit a peer review', description: 'Posts /review accept|fix with your evidence on the task issue. Evidence = what you checked and the verification command you ran, with its result. Read the PR diff and run the verifier before submitting.',
+    inputSchema: { repo: repoArg, number: z.number().int().positive().describe('task issue number'), verdict: z.enum(['accept', 'fix']), evidence: z.string().min(10).max(1000) },
+  }, safe(async ({ repo, number, verdict, evidence }) => {
+    const login = await whoami();
+    return text(await postAndWait(pick(repo), number, `/review ${verdict}\n${evidence}`, (s) => currentReviews(s).some((x) => x.user === login && x.status === 'done' && x.verdict === verdict)));
+  }));
 
   server.registerTool('pr_block', {
     title: 'PR metadata block', description: 'Returns the pull request body skeleton: evidence sections to fill in, then the metadata block. Report effort honestly; use "unknown" if you cannot measure it.',

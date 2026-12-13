@@ -1,6 +1,6 @@
 // Operations that combine core logic with GitHub calls. Used by the CLI and the workflows.
 import { parse as parseYaml } from 'yaml';
-import { staleReview, applyReviewCommand, applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize, decodeState } from './core.mjs';
+import { reviewStatus, reviewEntries, currentReviews, staleReview, applyReviewCommand, applyCommand, expire, parseCommand, parseMetadata, checkPullRequest, mergeConfig, CHECK_MARKER, LABEL_TASK, LABEL_CLAIMED, isActive, registryEntry, summarize, decodeState } from './core.mjs';
 import { loadState, saveState, setClaimedLabel, isBot, isPlatform, openTasks, readConfig } from './github.mjs';
 
 const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -28,7 +28,7 @@ export async function reconcileIssue(gh, repo, number, { now = new Date(), confi
   if (issue.pull_request || !issue.labels.some((l) => l.name === LABEL_TASK)) return { skipped: 'not a task issue' };
   config ||= await getConfig(gh, repo);
   const { comments, stateComment, state: initial } = await loadState(gh, repo, number);
-  let state = initial, counts = null;
+  let state = initial, counts = null, reviewChanged = false;
   const before = JSON.stringify(state);
 
   for (const c of comments) {
@@ -43,6 +43,7 @@ export async function reconcileIssue(gh, repo, number, { now = new Date(), confi
       state = r.state;
       log(`#${number} ${c.user.login} ${cmd.cmd}: ${r.ok ? 'ok' : 'refused'} (${r.message})`);
       await reply(gh, repo, number, c, r.ok, r.message);
+      if (r.ok) reviewChanged = true;
       continue;
     }
     if (cmd.cmd === 'claim') counts ||= await leaseCounts(gh, repo, now, number);
@@ -65,6 +66,11 @@ export async function reconcileIssue(gh, repo, number, { now = new Date(), confi
 
   if (JSON.stringify(state) !== before || !stateComment) await saveState(gh, repo, number, stateComment, state);
   await setClaimedLabel(gh, repo, number, !!state.lease, issue.labels);
+  // A recorded review changes the PR's contrib-ai/review status.
+  if (reviewChanged && state.pr) {
+    const pr = await gh.get(`/repos/${repo}/pulls/${state.pr}`).catch(() => null);
+    if (pr?.state === 'open') await checkPR(gh, repo, pr, { now, config });
+  }
   return { state };
 }
 
@@ -123,6 +129,11 @@ export async function checkPR(gh, repo, pr, { now = new Date(), config } = {}) {
   // Commit status (maintainers can make it required).
   const description = verdict.ok ? (verdict.meta.task ? `Task #${verdict.meta.task} OK` : 'No task linked') : verdict.errors[0].slice(0, 130);
   await gh.req('POST', `/repos/${repo}/statuses/${pr.head.sha}`, { state: verdict.blocking ? 'failure' : 'success', context: 'contrib-ai/task', description });
+  const needed = config.review?.peer_reviews || 0;
+  if (needed > 0 && verdict.meta.task && ctx) {
+    const reviews = state.pr === pr.number ? currentReviews(state) : [];
+    await gh.req('POST', `/repos/${repo}/statuses/${pr.head.sha}`, { ...reviewStatus(reviews, needed), context: 'contrib-ai/review' });
+  }
 
   // One feedback comment, updated in place.
   const comments = await gh.all(`/repos/${repo}/issues/${pr.number}/comments`);
@@ -192,7 +203,12 @@ export async function buildRegistry(gh, repos, { now = new Date() } = {}) {
   const entries = [];
   for (const repo of repos) {
     const prs = await gh.all(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc`);
-    for (const pr of prs) if (pr.merged_at) entries.push(registryEntry(repo, pr));
+    for (const pr of prs) {
+      if (!pr.merged_at) continue;
+      const entry = registryEntry(repo, pr);
+      entries.push(entry);
+      if (entry.task) entries.push(...reviewEntries(repo, pr, entry.task, (await loadState(gh, repo, entry.task).catch(() => null))?.state));
+    }
   }
   entries.sort((a, b) => b.merged_at.localeCompare(a.merged_at));
   const stats = Object.fromEntries(summarize(entries, now).map((s) => [s.repo, s]));
@@ -204,7 +220,7 @@ export async function buildRegistry(gh, repos, { now = new Date() } = {}) {
     projects.push({
       repo, url: info.html_url, description: info.description, license: info.license?.spdx_id || null,
       language: info.language, category: config.category, created_at: info.created_at, open_tasks: open,
-      ...(stats[repo] || { merged: 0, via_platform: 0, via_platform_ratio: 0, contributors: 0, contributors_30d: 0, organizations: [], first_contribution: null }),
+      ...(stats[repo] || { merged: 0, via_platform: 0, reviews: 0, via_platform_ratio: 0, contributors: 0, contributors_30d: 0, organizations: [], first_contribution: null }),
     });
   }
   return { generated_at: now.toISOString(), projects, contributions: entries };

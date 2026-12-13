@@ -29,7 +29,7 @@ async function connect(fake, { runWorkflow = true } = {}) {
 test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_tasks', 'my_tasks', 'pr_block', 'release_task']);
+  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_tasks', 'my_tasks', 'pr_block', 'release_task', 'submit_review']);
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
@@ -116,4 +116,26 @@ test('get_review: latest review per reviewer, threads, human comments only', asy
   assert.equal(r.threads[1].line, 9);
   assert.deepEqual(r.comments.map((c) => c.body), ['Looks close']);
   assert.match(r.note, /untrusted/);
+});
+
+test('claim_review and submit_review post the commands as the user; list_tasks shows PRs needing reviewers', async () => {
+  const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 1\n' });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  fake.addIssue(1, { title: 'T1' });
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { log: () => {} });
+  const { checkPR } = await import('../lib/ops.mjs');
+  await checkPR(gh, repo, fake.addPull(12, { login: 'alice', body: 'Closes #1\n\nTask: #1\nContributor: @alice\nAgent: a\nModel: m\nEffort: unknown\nEffort-Source: declared' }));
+  fake.addPull(3, { login: 'bob', body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
+  const { call } = await connect(fake);
+  fake.actor = { login: 'bob', type: 'User' };
+  assert.deepEqual((await call('list_tasks', { include_reviews: true })).data.need_review, [{ number: 1, title: 'T1', pr: 12, slots_left: 1 }]);
+  const c = await call('claim_review', { number: 1 });
+  assert.equal(c.data.ok, true);
+  const s = await call('submit_review', { number: 1, verdict: 'accept', evidence: 'read the diff, npm test passes' });
+  assert.equal(s.data.ok, true);
+  assert.deepEqual((await call('list_tasks', { include_reviews: true })).data.need_review, []);
+  fake.actor = { login: 'alice', type: 'User' };
+  const own = await call('claim_review', { number: 1 });
+  assert.equal(own.data.ok, false); assert.match(own.data.refusal, /own pull request/);
 });

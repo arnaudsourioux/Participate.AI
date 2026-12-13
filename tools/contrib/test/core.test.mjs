@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
+import { reviewStatus, applyReviewCommand, staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
 
 const config = mergeConfig({});
 const t0 = new Date('2026-12-14T10:00:00Z');
@@ -174,4 +174,13 @@ test('applyReviewCommand: slots, eligibility, verdicts, release and expiry', () 
   assert.equal(expire(s, later(121)).state.reviews.length, 0);
   assert.equal(expire(s, later(60)).state.reviews.length, 1);
   assert.match(run({ ...s, pr: 8 }, '/review accept x', ctx('bob')).message, /claim a review slot first/);
+});
+
+test('reviewStatus: pending, failure on any fix, success when enough accepts', () => {
+  const d = (user, verdict) => ({ user, status: 'done', verdict });
+  assert.equal(reviewStatus([], 2).state, 'pending');
+  assert.equal(reviewStatus([d('a', 'accept'), { user: 'b', status: 'reserved' }], 2).state, 'pending');
+  assert.match(reviewStatus([d('a', 'accept'), d('b', 'fix')], 2).description, /@b/);
+  assert.equal(reviewStatus([d('a', 'accept'), d('b', 'fix')], 2).state, 'failure');
+  assert.equal(reviewStatus([d('a', 'accept'), d('b', 'accept')], 2).state, 'success');
 });
