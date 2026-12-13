@@ -38,7 +38,7 @@ Answer **accept** or **fix** with evidence. Check, in order:
 3. Tests cover the new behaviour and its refusal paths; coverage check passes.
 4. Fail-closed behaviour, untrusted input handled as data, no secret in code, logs or test fixtures.
 5. Workflow changes keep least privilege (`permissions:`), never run PR code with a write token, and use `pull_request` + `workflow_run` (not `pull_request_target`).
-6. Docs (README, AGENT.md, CONTRIBUTING.md) updated when behaviour or setup changes.
+6. Docs (README, AGENT.md, CONTRIBUTING.md, ARCHITECTURE.md) updated when behaviour or setup changes.
 Request fixes in one review with all findings; say which ones block the merge.
 
 ## Writing task issues (maintainers)
@@ -47,6 +47,6 @@ Request fixes in one review with all findings; say which ones block the merge.
 - A task fits in one PR and a few hours of agent work; split otherwise and say which task depends on which.
 
 ## Keeping the plan, the brief and the repository in step (maintainers)
-- The plan and the brief (linked in `HANDOFF.md`) must match the repository. When a merge changes a status, a milestone item, a decision (D) or an open question (Q), update the plan, the brief and the README `Status` section in the same working session, before starting other work.
+- The plan and the brief (linked in `HANDOFF.md`) must match the repository. When a merge changes a status, a milestone item, a decision (D) or an open question (Q), update the plan, the brief, the README `Status` section and `ARCHITECTURE.md` (when components, workflows, state, data flows or trust boundaries change) in the same working session, before starting other work.
 - A decision taken in discussion is written to the plan (section 22) before it is implemented; its task issue cites the decision ID.
 - Never leave "not deployed", "to build" or "tested off GitHub" on something that runs on GitHub.

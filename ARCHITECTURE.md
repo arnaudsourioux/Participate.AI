@@ -1,0 +1,136 @@
+# Architecture
+
+This document describes what the code in this repository does today. The code is the source of truth; the plan (linked in `HANDOFF.md`) records intent and decisions. Keep this file in step with both (see the sync rule in `.claude/skills/participate-ai/SKILL.md`).
+
+## Principles
+- **Nothing hosted.** Coordination runs in GitHub Actions of the project repository; state lives in issue comments; the registry and catalogue are static files on GitHub Pages.
+- **Contributors keep their keys.** The agent runs on the contributor's machine with their AI subscription or key. The platform only sees GitHub actions done with the contributor's GitHub token.
+- **Fail closed.** Unknown, malformed or ambiguous input is refused with a reason (commands, PR metadata, budget requests).
+- **One writer.** Only the workflow's bot account writes task state; every state change in a repository is serialised by one concurrency group.
+
+## Components
+
+| Component | Path | Runs where | Role |
+| --- | --- | --- | --- |
+| Agent instructions | `AGENT.md` | read by the agent | Workflow for any agent: pick, `/claim`, `/heartbeat`, `/release`, PR with evidence sections and metadata block |
+| Project config | `.contrib-ai.yml` | read by workflows from the default branch | Lease times, limits, path scope, metadata mode, review settings. `verifier` is only shown to agents (`get_task`); CI runs `verify.yml` |
+| Core logic | `tools/contrib/lib/core.mjs` | everywhere | Pure functions: command parsing, state encode/decode, lease rules, review rules, PR check, scope globs, metadata and effort parsing, registry entries. No network, no clock reads |
+| GitHub operations | `tools/contrib/lib/ops.mjs`, `github.mjs` | Actions, CLI, MCP | Combine core logic with GitHub REST calls: `reconcileIssue`, `checkPR`, `closedPR`, `sweep`, `buildRegistry`. `github.mjs` is a dependency-free REST client plus state load/save |
+| CLI | `tools/contrib/bin/contrib.mjs` | Actions, maintainer machine | Subcommands `issue`, `pr`, `sweep`, `registry`, `doctor`, `labels`, `seed` |
+| MCP server | `tools/contrib/mcp/server.mjs` | contributor machine (stdio) | Tools `list_tasks`, `get_task`, `my_tasks`, `claim_task`, `heartbeat_task`, `release_task`, `claim_review`, `submit_review`, `get_review`, `pr_block` (no tool for `/release-review`). Posts commands as the contributor and polls the state comment for the result (every 10 s, up to 2 min) |
+| Workflows | `.github/workflows/` | GitHub Actions | See below |
+| Catalogue | `catalogue/index.html`, `catalogue/repos.json` | GitHub Pages | Static page reading `registry.json`; `repos.json` lists extra repositories to index (the hosting repository is always included) |
+| Budget proxy (E3a, in progress) | `tools/budget-proxy/` | contributor machine | Local HTTP proxy enforcing a hard spending cap on the Anthropic Messages API |
+| Coverage ratchet | `tools/coverage/` | CI | Fails when coverage falls below `baseline.json` |
+
+Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the budget proxy uses only Node's standard library. Node 20+ (22 in CI).
+
+### Workflows
+| File | Trigger | Token | Does |
+| --- | --- | --- | --- |
+| `contrib-commands.yml` | `issue_comment` created, containing `/` (not on PRs, not bots) | `contents: read`, `issues: write` | `contrib.mjs issue <n>`: replays new commands on the issue |
+| `contrib-pr.yml` | `pull_request` (opened, edited, synchronize, reopened, closed) | none (`permissions: {}`) | Does nothing and checks out nothing; its completion triggers the next workflow |
+| `contrib-pr-check.yml` | `workflow_run` of the above (completed) | `contents: read`; `issues`, `pull-requests`, `statuses: write` | Checks out the **default branch**, finds the PR by head SHA (and head repository), reads its files through the API, sets statuses, links or unlinks the task. Never executes PR code |
+| `contrib-sweep.yml` | cron every 15 min, manual | same as PR check | Safety net: reconciles every open task, closed tasks still labelled claimed, and open task PRs |
+| `registry.yml` | push to main, nightly cron, manual | `contents: read`, `pages: write`, `id-token: write` | Builds `registry.json` (incremental from the published one on push and manual runs; full scan nightly or when the published file cannot be read) and deploys the catalogue. Own concurrency group `pages` |
+| `verify.yml` | `pull_request`, push to main | `contents: read` | Runs the tests of every package and the coverage ratchet on PR code |
+
+`pull_request` + `workflow_run` replaces `pull_request_target`, which GitHub blocks by default on public repositories since 2026-12-02. The commands, PR check and sweep share the concurrency group `contrib-ai-state` with `cancel-in-progress: false`; GitHub keeps only one pending run per group, so a dropped run is caught by the next sweep. Observed: the scheduled sweep runs irregularly, up to about an hour late.
+
+```mermaid
+flowchart LR
+  subgraph Contributor machine
+    A[Agent<br/>Claude Code, Codex, ...] -->|stdio| M[MCP server<br/>contributor's GitHub token]
+    A -->|ANTHROPIC_BASE_URL| P[Budget proxy<br/>holds AI key, cap]
+    P --> U[(AI provider)]
+  end
+  subgraph GitHub repository
+    I[Task issue<br/>label task] --- S[Bot state comment<br/>hidden JSON]
+    PR[Pull request<br/>metadata block]
+    W1[contrib-commands]
+    W2["contrib-pr then contrib-pr-check"]
+    W3[contrib-sweep]
+    W4[registry]
+    V[verify]
+  end
+  M -->|/claim /heartbeat /release<br/>/claim-review /review| I
+  W2 -->|statuses, feedback comment| PR
+  A -->|git push, open PR| PR
+  I -->|issue_comment| W1 -->|write| S
+  PR -->|pull_request| W2 -->|link PR| S
+  PR -->|pull_request| V
+  W3 -->|cron| S
+  W4 -->|merged PRs| R[(Pages: registry.json<br/>+ catalogue)]
+  M -->|poll| S
+```
+
+## Task lifecycle and state
+
+A task is an open issue labelled `task` (proposals use `task:proposed`; a maintainer validates by relabelling). Its state is a JSON object in a single comment written by the bot (`BOT_LOGIN`, default `github-actions[bot]`), marked `contrib-ai:state` and rendered with a human-readable summary:
+
+```
+{ v: 1, lease: { user, claimedAt, expiresAt, hardLimit } | null, pr: <number> | null,
+  last: <id of last processed comment>, history: [...last 20 events],
+  closed?, done?: { pr, user }, staleWarn?, reviewsFor?, reviews?: [...] }
+```
+
+- **Replay.** `reconcileIssue` reads all comments, skips bot comments and those with `id <= last`, applies the first command of each comment in order with `applyCommand` / `applyReviewCommand`, reacts 👍 or 👎 (and comments only on a refusal), then saves the state and sets the `contrib:claimed` label. Commands on a closed issue are refused. Running it twice is a no-op, which is what makes the sweep safe.
+- **Claim.** Refused if someone else holds an active lease or the actor already holds `lease.max_active` active tasks (3; a task in review counts). Grants `lease.minutes` (120), with a hard limit of `max_hours` (12).
+- **Heartbeat.** Sets expiry to now + `extend_minutes`, capped at the hard limit. No-op while a PR is linked.
+- **Release.** Holder or maintainer (`OWNER`, `MEMBER`, `COLLABORATOR`), also while in review (it unlinks the PR). The reason is one of `task_wrong`, `missing_info`, `blocked`, `out_of_time`, `other`; anything else is recorded as `other`.
+- **Expiry.** A lease without a linked PR expires at `expiresAt`; the next run on the issue (command or sweep) applies it. A blocking PR is not linked, so the lease keeps running.
+- **PR linked.** A non-blocking PR from the holder sets `state.pr` and freezes the lease (no expiry, hard limit ignored) until the PR closes. If a reviewer requests changes and the holder neither pushes nor comments on the PR for `review.stale_days` (7), the PR gets a warning 24 h before, then the task is freed; the PR stays open but its `contrib-ai/task` status turns to failure (author no longer holds the task).
+- **Close.** A merged task PR should carry `Closes #n`, so GitHub closes the issue; `closedPR` clears the lease and records `done`. A holder's PR merged before any check linked it also counts. A PR closed unmerged frees the task. A missed close event is repaired by the sweep (linked PR no longer open, or closed issue still labelled claimed). A task issue closed by hand clears its lease.
+- **Gap (warn mode).** A missing `Closes #n` is a metadata error, so it blocks only in `metadata.mode: block`. In `warn` mode a task PR merged without it leaves the issue open, and the next run shows the task as open again (with `done` recorded). Maintainers must close it by hand.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Open
+  Open --> Reserved: /claim
+  Reserved --> Reserved: /heartbeat, or blocking PR (not linked)
+  Reserved --> Open: /release or expiry
+  Reserved --> InReview: non-blocking PR from holder
+  Reserved --> Done: holder PR merged before linking
+  InReview --> Open: PR closed unmerged, /release, or stale review
+  InReview --> Done: PR merged, issue closed
+  InReview --> Open: PR merged, issue left open (warn mode gap)
+  Open --> Closed: issue closed by hand
+  Reserved --> Closed: issue closed by hand
+  InReview --> Closed: issue closed by hand
+  Done --> [*]
+  Closed --> [*]
+```
+
+### PR check
+`checkPullRequest` produces the `contrib-ai/task` commit status (maintainers make it required) and one feedback comment updated in place. For a PR whose metadata names a task, it blocks when the task is not an open task issue, is not reserved by the PR author, `Contributor` differs from the author, or changed files fall outside the task's `Allowed paths` (or `paths.allow`) or inside `paths.deny`. Metadata errors (missing field, invalid `Compute` or `Effort-Source`, no `Closes #n`) block only in `metadata.mode: block`; missing evidence sections are warnings. PRs without a `Task:` line (maintainer PRs) are never blocked and not scope-checked, but in `warn` mode their missing metadata fields still show in the status description and in a "warning" feedback comment. The sweep re-checks every open PR whose body has a `Task:` line.
+
+### Peer review (D18, off by default)
+With `review.peer_reviews > 0` and a linked PR, other contributors reserve a review slot by commenting `/claim-review` **on the task issue** (commands on PRs are ignored), then post `/review accept|fix <evidence>` there; `/release-review` gives a slot back. Refused: the PR author; a reviewer whose self-declared `Organization:` equals the PR's `Organization` (only compared when both are declared); fewer than `min_merged_prs` (1) merged PRs in the repository (any PR, counted with the search API). Slots expire after `review_minutes` (120). Reviews are stored in the same state comment, reset when the linked PR changes, and drive a `contrib-ai/review` status: any `fix` fails it, `peer_reviews` accepts pass it. The maintainer always has the last word: the status is advisory unless made required.
+
+## Registry and catalogue
+`buildRegistry` scans merged PRs of the hosting repository and of each repository in `catalogue/repos.json` (empty today), reads their metadata block and produces `registry.json` (contributions with agent, model, compute, effort, organization, plus peer review entries and a 30-day summary). On push and manual runs it starts from the published `registry.json` and re-reads PRs updated since one day before its `generated_at`; the nightly run, or a published file that cannot be read, gives a full scan. Metadata is self-declared and not verified. `catalogue/index.html` is a static page that fetches `registry.json`.
+
+## Budget proxy (E3a, in progress, not audited)
+A local server on `127.0.0.1:8787` (`BUDGET_PORT`). The agent points `ANTHROPIC_BASE_URL` at it with a placeholder key; the proxy holds the real key (from `BUDGET_UPSTREAM_KEY_FILE` or `BUDGET_UPSTREAM_KEY`) and refuses to start without a positive cap, a valid signed price table and an `ok` ledger.
+- `prices.mjs`: price table signed with Ed25519, refused when unsigned, wrongly signed or older than 30 days (`BUDGET_PRICES_MAX_AGE_DAYS`); computes worst-case cost (one input token per byte of the request body at the highest input-side price, plus `max_tokens` at the output price) and actual cost from `usage`, in integer micro-dollars, always at the requested model's price.
+- `ledger.mjs`: append-only `journal.jsonl` with fsync. Each request reserves its worst case before it is sent; a reservation that would exceed the cap is refused (402). The actual cost from `usage` replaces it after the response. Crash-orphaned reservations count as spent; a corrupt journal, changed cap or write error blocks all new reservations. An actual cost above its reservation (wrong price table) marks the ledger `breached` and blocks it until an operator reopens it with `acceptBreach: true` (library option; the CLI has no flag for it yet).
+- `server.mjs`: forwards only `POST /v1/messages` (streaming or not) and `POST /v1/messages/count_tokens` (not charged); other routes get 403. Refuses unboundable requests (unknown model, no `max_tokens`, server tools) with 400 and requests that do not fit with 402. Upstream errors, missing usage, cut streams and client disconnects keep the full reservation as spent. `GET /budget` reports the ledger.
+- Limits: no authentication on the local port (any local process can spend up to the cap); one proxy per journal directory (no file lock, two processes on the same journal would each enforce the cap separately).
+- Not covered yet: OpenAI-compatible routes (#32), per-machine shares (#33), provider-side cap (#34).
+
+## Trust and security boundaries
+| Boundary | Rule in code |
+| --- | --- |
+| Who writes state | Only comments by `BOT_LOGIN` are read as state or verdicts; a forged state comment by a user is ignored. Any other workflow of the repository that posts with `GITHUB_TOKEN` also writes as `github-actions[bot]`, so it must never echo user text into a comment |
+| PR code | Executed only by `verify.yml`. Workflows with write tokens run default-branch code and read PR files through the API. A PR can change the `pull_request` workflows it triggers (`verify.yml`, `contrib-pr.yml`); for fork PRs GitHub caps the token to read-only and withholds secrets, which is what makes this safe. Same-repository branches are trusted (collaborators only) |
+| Config | Read from the default branch, so a PR cannot loosen its own scope or limits. A task's `Allowed paths` come from the issue body, which its author can edit |
+| Protected paths | `paths.deny` (here `.github/**`, `.contrib-ai.yml`, `LICENSE`; the built-in default omits `LICENSE`) blocks task PRs only. A PR without a `Task:` line is not scope-checked, so these paths are protected by maintainer review and branch protection, not by the check |
+| User text | Commands, metadata and evidence are parsed as data; nothing from issues or PRs is executed. Review evidence (1000 chars), release notes (500) and review organization (100) are length-limited; PR metadata fields are not |
+| Workflow permissions | Least privilege per workflow (table above) |
+| AI keys | Never leave the contributor's machine; the budget proxy never logs or returns its key. The cap holds only if the agent cannot reach the provider directly (network policy, not enforced by the proxy) |
+| GitHub token | The MCP server uses the contributor's own token, locally; the platform has no contributor credentials |
+
+Known limits: state consistency relies on one concurrency group and the sweep, not on a lock; GitHub's cron delays the safety net; anyone can `/claim` (only `max_active` per account, no reputation gate yet: D19, D21; `min_merged_prs` applies to reviewers only); organization and effort metadata are self-declared; a merged PR without `Closes #n` reopens its task in `warn` mode (see Close).
+
+## Not built yet
+Task difficulty labels and reputation control (D19, issue #38), budget proxy follow-ups (#32-#34), E0 (project onboarding), E3b, E4 (frozen), `auto_merge` (config key exists, not implemented).
