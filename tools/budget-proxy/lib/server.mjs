@@ -22,9 +22,6 @@ function clientTokenOf(req) {
   return m ? m[1] : null;
 }
 
-// Hash both sides so timingSafeEqual gets equal lengths and the comparison leaks neither content nor length.
-const digest = (s) => crypto.createHash('sha256').update(s, 'utf8').digest();
-
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -78,10 +75,13 @@ function sseUsageTracker() {
 export function createProxy({ ledger, table, apiKey, clientToken, upstream = 'https://api.anthropic.com', log = () => {} }) {
   if (!apiKey) throw new Error('no upstream API key');
   if (!clientToken) throw new Error('no client token');
-  const expected = digest(clientToken);
+  const expected = Buffer.from(clientToken, 'utf8');
+  // Constant-time on content; the length check may leak the length, which is not secret (43 characters by default).
   const authorized = (req) => {
     const t = clientTokenOf(req);
-    return t !== null && crypto.timingSafeEqual(digest(t), expected);
+    if (t === null) return false;
+    const got = Buffer.from(t, 'utf8');
+    return got.length === expected.length && crypto.timingSafeEqual(got, expected);
   };
   const base = upstream.replace(/\/+$/, '');
 
