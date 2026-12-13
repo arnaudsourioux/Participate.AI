@@ -76,8 +76,8 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** True if `name` appears in `text` as a whole word (identifiers, dotted keys). */
 export const mentions = (text, name) => new RegExp(`(^|[^A-Za-z0-9_.])${escape(name)}(?![A-Za-z0-9_])`).test(text);
 
-/** True if `name` starts an inline code span: `name` or `name <args>`. For short, common words. */
-export const mentionsCode = (text, name) => new RegExp(`\`${escape(name)}[\` ]`).test(text);
+/** True if `name` starts an inline code span: `name`, `name <args>` or `contrib name ...`. For short, common words. */
+export const mentionsCode = (text, name) => new RegExp(`\`(?:contrib )?${escape(name)}[\` ]`).test(text);
 
 /**
  * rules: [{ what, names, doc, text, match }] where match is mentions or mentionsCode.

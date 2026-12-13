@@ -70,6 +70,8 @@ test('mentions matches whole identifiers only; mentionsCode needs a code span', 
   assert.ok(mentionsCode('Subcommands `pr`, `seed <dir>`', 'seed'));
   assert.ok(mentionsCode('Subcommands `pr`', 'pr'));
   assert.ok(!mentionsCode('open a pr here', 'pr'));
+  assert.ok(mentionsCode('Run `contrib doctor` first', 'doctor'));
+  assert.ok(!mentionsCode('Run `contrib doctors` first', 'doctor'));
 });
 
 test('checkMentions lists undocumented names per document', () => {

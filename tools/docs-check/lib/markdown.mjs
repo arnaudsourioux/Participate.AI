@@ -29,7 +29,8 @@ export function stripInlineCode(line) {
 export function slug(heading) {
   // Drop inline HTML tags until none is left (one pass can leave a tag formed from the pieces).
   // The result is only compared with link anchors, never rendered.
-  let text = heading, prev;
+  // GitHub keeps the text of code spans, so `<dir>` there is text, not a tag.
+  let text = heading.replace(/(`+)(.+?)\1/g, (_, _t, code) => code.replace(/[<>]/g, '')), prev;
   do { prev = text; text = text.replace(/<[^<>]*>/g, ''); } while (text !== prev);
   return text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -51,7 +52,7 @@ export function anchors(md) {
       out.add(k ? `${base}-${k}` : base);
       seen.set(base, k + 1);
     }
-    for (const a of text.matchAll(/<a\s[^>]*\b(?:id|name)="([^"]+)"/gi)) out.add(a[1].toLowerCase());
+    for (const a of text.matchAll(/<a\s[^<>]*\b(?:id|name)="([^"]+)"/gi)) out.add(a[1].toLowerCase());
   }
   return out;
 }
@@ -62,7 +63,7 @@ export function links(md) {
   for (const { n, text, fence } of scan(md)) {
     if (fence !== null) continue;
     const line = stripInlineCode(text);
-    for (const m of line.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/g)) out.push({ line: n, target: m[1] ?? m[2] });
+    for (const m of line.matchAll(/\]\(\s*(?:<([^<>]+)>|([^)\]\s]+))(?:\s+"[^"]*")?\s*\)/g)) out.push({ line: n, target: m[1] ?? m[2] });
     const def = /^ {0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$/.exec(line);
     if (def) out.push({ line: n, target: def[1] });
     for (const m of line.matchAll(/\bhref="([^"]+)"/g)) out.push({ line: n, target: m[1] });

@@ -22,6 +22,7 @@ These rules apply to humans and agents alike. The task workflow (claim, heartbea
 - No network in tests. Use the fakes: `tools/contrib/test/fake-github.mjs`, `tools/budget-proxy/test/fake-upstream.mjs`. Extend them rather than mocking ad hoc.
 - Every new branch of logic gets a test, including the refusal paths. Every bug fix gets a test that fails without the fix.
 - Invariants get property tests with a seeded generator (see the ledger and price tests): the budget rule "spend ≤ cap" must hold under concurrency, restarts and price changes.
+- Docs check must pass: `node tools/docs-check/bin/docs-check.mjs` (links, anchors, every MCP tool, `contrib` subcommand, config key and `BUDGET_*` variable documented).
 - Coverage never goes down: `node tools/coverage/check.mjs` must pass. Maintainers raise `tools/coverage/baseline.json` with `--update` when coverage goes up.
 - Before opening a PR, run the task's Verification command and paste the result (counts, not "tests pass").
 

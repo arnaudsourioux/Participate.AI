@@ -19,6 +19,7 @@ test('slug follows GitHub heading anchors', () => {
   assert.equal(slug('Budget proxy (E3a, in progress, not audited)'), 'budget-proxy-e3a-in-progress-not-audited');
   assert.equal(slug('See [the plan](x.md) <b>now</b>'), 'see-the-plan-now');
   assert.equal(slug('a <<b>i>x'), 'a-x');
+  assert.equal(slug('Use `--out <dir>`'), 'use---out-dir');
   assert.equal(slug('Écrire_vite - ok'), 'écrire_vite---ok');
 });
 
@@ -50,4 +51,11 @@ test('mermaidBlocks returns each block with its fence line, including an unclose
     { line: 9, code: 'graph TD\n' },
   ]);
   assert.deepEqual(mermaidBlocks('```mermaid\n```'), []);
+});
+
+test('links and anchors stay linear on long pathological lines', () => {
+  const t = Date.now();
+  for (const s of ['](<', '](a', '](a "']) links(s.repeat(20000));
+  anchors('<a '.repeat(20000));
+  assert.ok(Date.now() - t < 1000, `took ${Date.now() - t} ms`);
 });
