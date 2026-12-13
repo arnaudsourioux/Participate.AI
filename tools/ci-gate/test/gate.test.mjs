@@ -120,6 +120,29 @@ test('waitForGate passes only after two identical green polls', async () => {
   assert.deepEqual(v.passed, ['contrib-ai/task', 'late', 'test']);
 });
 
+test('waitForGate polls fast, slows down after slowAfterMs, and settles quickly once green', async () => {
+  const waits = [];
+  let t = 0;
+  const frames = [...Array(5).fill({ checkRuns: [run_('test', 'in_progress')], statuses: [task] }), { checkRuns: [run_('test', 'completed', 'success')], statuses: [task] }];
+  const v = await waitForGate({ gh: fakeGitHub(frames), repo: 'o/r', sha: SHA, now: () => t, sleep: async (ms) => { waits.push(ms); t += ms; },
+    intervalMs: 10, slowIntervalMs: 30, slowAfterMs: 25, settleMs: 5 });
+  assert.equal(v.state, 'success');
+  assert.deepEqual(waits, [10, 10, 10, 30, 30, 5]);
+  const d = []; let u = 0;
+  await waitForGate({ gh: fakeGitHub(frames), repo: 'o/r', sha: SHA, now: () => u, sleep: async (ms) => { d.push(ms); u += ms; } });
+  assert.deepEqual(d, [10_000, 10_000, 10_000, 10_000, 10_000, 10_000], 'defaults: 10 s polls, 10 s settle');
+});
+
+test('waitForGate uses a pre-fetched first snapshot without fetching it again', async () => {
+  let gets = 0;
+  const gh = fakeGitHub([{ checkRuns: [run_('test', 'completed', 'success')], statuses: [task] }]);
+  const get = gh.get; gh.get = (p) => { gets++; return get(p); };
+  const first = evaluate({ checkRuns: [run_('test', 'completed', 'success')], statuses: [task] });
+  const v = await waitForGate({ gh, repo: 'o/r', sha: SHA, ...clock(), first });
+  assert.equal(v.state, 'success');
+  assert.equal(gets, 2, 'one snapshot (check runs + statuses) after the first');
+});
+
 test('waitForGate restarts the stability count when a new check appears between green polls', async () => {
   const frames = [
     { checkRuns: [run_('test', 'completed', 'success')], statuses: [task] },
@@ -169,8 +192,8 @@ const mainWith = async (gh, extraEnv = {}) => {
   return { code, logs, posts: gh.posts };
 };
 
-test('main posts pending then success and exits 0', async () => {
-  const gh = fakeGitHub([{ checkRuns: [run_('test', 'completed', 'success')], statuses: [task] }]);
+test('main posts pending then success and exits 0 when checks are still running', async () => {
+  const gh = fakeGitHub([{ checkRuns: [run_('test', 'in_progress')], statuses: [task] }, { checkRuns: [run_('test', 'completed', 'success')], statuses: [task] }]);
   const { code, posts, logs } = await mainWith(gh, { GITHUB_RUN_ID: '7' });
   assert.equal(code, 0);
   assert.deepEqual(posts.map((p) => [p.path, p.body.state, p.body.context]), [[`/repos/o/r/statuses/${SHA}`, 'pending', 'ci-ok'], [`/repos/o/r/statuses/${SHA}`, 'success', 'ci-ok']]);
@@ -179,10 +202,18 @@ test('main posts pending then success and exits 0', async () => {
   assert.equal(logs.filter((l) => l.includes('All 2 checks passed')).length, 2, 'repeated polls are logged once');
 });
 
+test('main does not flip an all-green commit to pending (re-run on an edited PR)', async () => {
+  const gh = fakeGitHub([{ checkRuns: [run_('test', 'completed', 'success')], statuses: [task] }]);
+  const { code, posts } = await mainWith(gh);
+  assert.equal(code, 0);
+  assert.deepEqual(posts.map((p) => p.body.state), ['success']);
+});
+
 test('main posts failure and exits 1 when a check fails', async () => {
   const { code, posts } = await mainWith(fakeGitHub([{ checkRuns: [run_('mermaid', 'completed', 'failure')], statuses: [task] }]));
   assert.equal(code, 1);
-  assert.deepEqual([posts[1].body.state, posts[1].body.description, 'target_url' in posts[1].body], ['failure', 'Failed: mermaid', false]);
+  assert.deepEqual(posts.map((p) => p.body.state), ['failure'], 'no pending first when the first poll already fails');
+  assert.deepEqual([posts[0].body.description, 'target_url' in posts[0].body], ['Failed: mermaid', false]);
 });
 
 test('main reports a timeout with what it waited for', async () => {
@@ -195,7 +226,7 @@ test('main posts an error status when the API fails, and survives a failing post
   const gh = fakeGitHub([{ checkRuns: [], statuses: [] }], { failGet: true });
   const { code, posts } = await mainWith(gh);
   assert.equal(code, 1);
-  assert.deepEqual([posts[1].body.state, posts[1].body.description], ['error', 'Gate error: GitHub GET -> 500']);
+  assert.deepEqual(posts.map((p) => [p.body.state, p.body.description]), [['error', 'Gate error: GitHub GET -> 500']]);
   const broken = { posts: [], get: async () => ({}), post: async () => { throw new Error('403'); } };
   assert.equal((await mainWith(broken)).code, 1);
 });

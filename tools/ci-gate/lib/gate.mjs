@@ -4,7 +4,7 @@
 
 /** Check run conclusions that count as passed. Anything else (failure, cancelled, timed_out, action_required, stale, startup_failure...) fails. */
 export const OK_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
-export const DEFAULTS = { self: 'ci-ok', expect: ['contrib-ai/task'], exclude: ['contrib-ai/review'], intervalMs: 30_000, timeoutMs: 30 * 60_000 };
+export const DEFAULTS = { self: 'ci-ok', expect: ['contrib-ai/task'], exclude: ['contrib-ai/review'], intervalMs: 10_000, slowIntervalMs: 30_000, slowAfterMs: 3 * 60_000, settleMs: 10_000, timeoutMs: 30 * 60_000 };
 const SHA = /^[0-9a-f]{40}$/;
 
 /**
@@ -78,13 +78,17 @@ export async function snapshot(gh, repo, sha, opts) {
 
 /**
  * Poll until a check fails, or until nothing is pending on two polls in a row with the same
- * picture (a check that registers late still gets one interval to appear), or until the timeout.
+ * picture (a check that registers late still gets `settleMs` to appear), or until the timeout.
+ * Polls every `intervalMs` for the first `slowAfterMs`, then every `slowIntervalMs` (API quota).
+ * `first` is an already-fetched snapshot used as the first poll.
  */
-export async function waitForGate({ gh, repo, sha, now = Date.now, sleep, intervalMs = DEFAULTS.intervalMs, timeoutMs = DEFAULTS.timeoutMs, onPoll = () => {}, ...opts }) {
-  const deadline = now() + timeoutMs;
+export async function waitForGate({ gh, repo, sha, now = Date.now, sleep, intervalMs = DEFAULTS.intervalMs, slowIntervalMs = DEFAULTS.slowIntervalMs,
+  slowAfterMs = DEFAULTS.slowAfterMs, settleMs = DEFAULTS.settleMs, timeoutMs = DEFAULTS.timeoutMs, first, onPoll = () => {}, ...opts }) {
+  const start = now(), deadline = start + timeoutMs;
   let lastKey = null;
   for (;;) {
-    const v = await snapshot(gh, repo, sha, opts);
+    const v = first ?? await snapshot(gh, repo, sha, opts);
+    first = undefined;
     onPoll(v);
     if (v.state === 'failure') return v;
     if (v.state === 'success' && v.key === lastKey) return v;
@@ -93,7 +97,7 @@ export async function waitForGate({ gh, repo, sha, now = Date.now, sleep, interv
       const waiting = v.state === 'pending' ? v.pending : ['a stable result'];
       return { ...v, state: 'failure', failed: [], pending: waiting, timedOut: true };
     }
-    await sleep(intervalMs);
+    await sleep(lastKey !== null ? settleMs : now() - start < slowAfterMs ? intervalMs : slowIntervalMs);
   }
 }
 
@@ -123,9 +127,13 @@ export async function main({ env, client, sleep, now = Date.now, log = console.l
   const gh = client(env.GITHUB_TOKEN);
   const post = (state, description) => gh.post(`/repos/${c.repo}/statuses/${c.sha}`, { state, context: c.self, description, ...(c.runUrl ? { target_url: c.runUrl } : {}) });
   try {
-    await post('pending', 'Waiting for the other checks');
+    const opts = { self: c.self, expect: c.expect, exclude: c.exclude };
+    // Read first: when every check already passed (a re-run on an `edited` event, say), keep the
+    // current status instead of flipping it to pending; it is replaced after the settle poll.
+    const first = await snapshot(gh, c.repo, c.sha, opts);
+    if (first.state === 'pending') await post('pending', 'Waiting for the other checks');
     let last = '';
-    const v = await waitForGate({ gh, repo: c.repo, sha: c.sha, now, sleep, timeoutMs: c.timeoutMs, self: c.self, expect: c.expect, exclude: c.exclude,
+    const v = await waitForGate({ gh, repo: c.repo, sha: c.sha, now, sleep, timeoutMs: c.timeoutMs, first, ...opts,
       onPoll: (p) => { const d = describe(p); if (d !== last) log(`ci-gate: ${d}`); last = d; } });
     const description = v.timedOut ? describe({ state: 'pending', pending: v.pending }).replace('Waiting for', 'Timed out waiting for').slice(0, 140) : describe(v);
     log(`ci-gate: ${v.state}: ${description}`);

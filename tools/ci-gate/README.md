@@ -4,10 +4,10 @@ One required status, `ci-ok`, that passes only when every other check on a PR co
 
 `.github/workflows/ci-gate.yml` runs `bin/ci-gate.mjs` on `workflow_run` of `contrib-ai PR event`, from the default branch (a PR cannot change the gate that judges it). The script:
 
-1. posts `ci-ok` pending on the PR head SHA;
-2. every 30 s, reads the commit's check runs (latest per app and name) and combined status; a network error, 429 or 5xx is retried 3 times (2, 4, 8 s) before the gate posts `error`;
+1. reads the checks once and posts `ci-ok` pending on the PR head SHA only if something is still running (a re-run on an `edited` PR whose checks all passed keeps the current status instead of flipping it to pending);
+2. every 10 s for the first 3 minutes, then every 30 s (to spare the API quota shared with `/claim` and the sweep), reads the commit's check runs (latest per app and name) and combined status; a network error, 429 or 5xx is retried 3 times (2, 4, 8 s) before the gate posts `error`;
 3. posts **failure** as soon as a check run ends in anything other than `success`, `neutral` or `skipped`, or a status is `failure` or `error`, or a check run carries the gate's own name (a job named `ci-ok` could satisfy the required check in its place);
-4. posts **success** when nothing is pending and two polls in a row give the same result (a check that registers late gets one interval to appear);
+4. posts **success** when nothing is pending and two polls 10 s apart give the same result (a check that registers late gets 10 s to appear), so `ci-ok` passes about 15 s after the last check instead of about 55 s;
 5. posts **failure** after the timeout, naming what it still waited for.
 
 | Variable | Default | Meaning |
