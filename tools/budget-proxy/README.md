@@ -5,6 +5,8 @@ Local proxy that enforces the golden rule of Participate.AI: **the cap set by th
 Status: work in progress (plan section 8). Modules:
 
 - `lib/ledger.mjs`: reservation journal (`journal.jsonl`), integer micro-dollars, fail closed.
+- `lib/prices.mjs`: signed price table (Ed25519, refused when older than 30 days), worst-case and actual cost.
+- `lib/server.mjs`, `bin/budget-proxy.mjs`: local HTTP proxy for the Anthropic Messages API.
 
 Rules enforced by the ledger:
 
@@ -12,5 +14,24 @@ Rules enforced by the ledger:
 - A reservation left open by a crash counts as fully spent on restart.
 - A corrupt or partial journal, a changed cap or a write error refuses every new reservation.
 - An actual cost above its reservation blocks the ledger until an operator reopens it with `acceptBreach: true`.
+
+## Running it with Claude Code
+
+```sh
+BUDGET_CAP_USD=5 \
+BUDGET_PRICES=prices.signed.json BUDGET_PRICES_PUBKEY=price-key.pub.pem \
+BUDGET_UPSTREAM_KEY_FILE=/run/secrets/anthropic-key \
+node tools/budget-proxy/bin/budget-proxy.mjs        # listens on 127.0.0.1:8787
+
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=unused claude
+```
+
+- The proxy holds the real key; the agent only gets a placeholder. Requests are forwarded with the real key, which is never logged or returned.
+- Only `POST /v1/messages` (streaming or not) and `POST /v1/messages/count_tokens` are forwarded; other routes get 403. `GET /budget` returns cap, spent, reserved, remaining and state.
+- A request is refused with 400 when its worst case cannot be bounded (unknown model, missing `max_tokens`, server tools such as web search), and with 402 when its worst case does not fit in the remaining budget.
+- After the response, the reservation is replaced by the cost computed from `usage`. Upstream errors, missing usage, cut streams and client disconnects keep the full reservation as spent.
+- **The agent's container must not reach the provider directly** (network policy allowing only the proxy). Otherwise the agent can bypass the cap with its own key.
+
+Not yet covered: OpenAI-compatible routes (OpenCode, Codex), per-machine budget shares, provider-side second cap.
 
 Tests: `npm test --prefix tools/budget-proxy` (no dependencies).
