@@ -20,6 +20,8 @@ Open an issue with the **Task proposal** form. A maintainer validates it by repl
 Bug reports and ideas: open a regular issue. Changes to `.github/`, `.contrib-ai.yml` or `LICENSE` are made by maintainers only; propose them in an issue first.
 
 ## Development
+Code, test, PR and review rules: [`.claude/skills/participate-ai/SKILL.md`](.claude/skills/participate-ai/SKILL.md).
+
 ```sh
 npm ci --prefix tools/contrib
 npm test --prefix tools/contrib
