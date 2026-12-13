@@ -23,7 +23,16 @@ export function client({ token = process.env.GITHUB_TOKEN, api = process.env.GIT
     }
     return out;
   }
-  return { req, all, get: async (p) => (await req('GET', p)).data };
+  /** Pages of a list endpoint, one array per page; stop early by breaking out of the loop. */
+  async function* pages(path) {
+    let url = path + (path.includes('?') ? '&' : '?') + 'per_page=100';
+    while (url) {
+      const { data, link } = await req('GET', url);
+      yield Array.isArray(data) ? data : data.items || [];
+      url = (link?.match(/<([^>]+)>;\s*rel="next"/) || [])[1];
+    }
+  }
+  return { req, all, pages, get: async (p) => (await req('GET', p)).data };
 }
 
 export const isBot = (c) => c.user?.type === 'Bot' || /\[bot\]$/.test(c.user?.login || '');

@@ -220,3 +220,33 @@ test('contrib-ai/review status follows the reviews; registry credits reviewers; 
   await checkPR(gh2, repo, off.addPull(12, { login: 'alice', body: prBody(1), files: ['src/a.js'] }), { now: t0 });
   assert.equal(off.db.statuses.filter((s) => s.context === 'contrib-ai/review').length, 0);
 });
+
+test('incremental registry: same result as a full scan, no double count in the overlap, stops paging early', async () => {
+  const { fake, gh } = setup();
+  const iso = (d, h = 0) => new Date(Date.UTC(2026, 10, d, h)).toISOString();
+  for (let i = 0; i < 150; i++) fake.addPull(1000 + i, { login: `old${i % 7}`, body: 'chore', state: 'closed', merged_at: iso(1 + (i % 20)) });
+  fake.addPull(1, { login: 'alice', body: prBody(9), state: 'closed', merged_at: iso(25) });
+  fake.addIssue(9, { state: 'closed' });
+  const first = await buildRegistry(gh, [repo], { now: new Date(iso(26)) });
+
+  // after the first run: one PR merged within the overlap window was already counted, one new PR, one closed unmerged
+  fake.addPull(2, { login: 'bob', body: 'fix', state: 'closed', merged_at: iso(25, 12) });
+  fake.addPull(3, { login: 'carol', body: 'feat', state: 'closed', merged_at: iso(27) });
+  fake.addPull(4, { login: 'dave', body: 'nope', state: 'closed', updated_at: iso(27) });
+  const prevWithB = { ...first, generated_at: iso(26), contributions: [...first.contributions, { repo, pr: 2, task: null, merged_at: iso(25, 12), author: 'bob', via_platform: false }] };
+
+  fake.pullPagesRead = 0;
+  const inc = await buildRegistry(gh, [repo], { now: new Date(iso(28)), previous: prevWithB });
+  assert.equal(fake.pullPagesRead, 1, 'stopped after the first page');
+  fake.pullPagesRead = 0;
+  const full = await buildRegistry(gh, [repo], { now: new Date(iso(28)) });
+  assert.equal(fake.pullPagesRead, 2);
+
+  const strip = (r) => JSON.stringify({ projects: r.projects, contributions: r.contributions.map(({ repo: rp, pr, author, merged_at, kind }) => ({ rp, pr, author, merged_at, kind })) });
+  assert.equal(strip(inc), strip(full));
+  assert.equal(inc.contributions.filter((c) => c.pr === 2).length, 1, 'PR in the overlap counted once');
+  assert.equal(inc.projects[0].merged, 153);
+
+  // no previous, or an unusable one: full scan
+  assert.equal(strip(await buildRegistry(gh, [repo], { now: new Date(iso(28)), previous: { junk: true } })), strip(full));
+});

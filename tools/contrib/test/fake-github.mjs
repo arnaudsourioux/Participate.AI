@@ -14,8 +14,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       db.comments.push(c);
       return c;
     },
-    addPull(number, { login, body, files = [], merged_at = null, state = 'open' }) {
-      const pr = { number, user: { login }, body, head: { sha: `sha${number}` }, merged_at, state };
+    addPull(number, { login, body, files = [], merged_at = null, state = 'open', updated_at = merged_at || '2026-12-01T00:00:00Z' }) {
+      const pr = { number, user: { login }, body, head: { sha: `sha${number}` }, merged_at, state, updated_at };
       db.pulls.set(number, pr); db.files.set(number, files);
       return pr;
     },
@@ -54,7 +54,16 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     if ((m = p.match(/^\/pulls\/(\d+)\/reviews$/))) return json(db.reviews.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/comments$/))) return json(db.reviewComments.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((filename) => ({ filename })));
-    if (p === '/pulls') { const st = u.searchParams.get('state'); return json([...db.pulls.values()].filter((x) => x.state === st)); }
+    if (p === '/pulls') {
+      const st = u.searchParams.get('state');
+      let list = [...db.pulls.values()].filter((x) => x.state === st);
+      if (u.searchParams.get('sort') === 'updated') list.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
+      const size = +(u.searchParams.get('per_page') || 30), page = +(u.searchParams.get('page') || 1);
+      api.pullPagesRead = (api.pullPagesRead || 0) + 1;
+      const next = page * size < list.length ? new URL(url) : null;
+      if (next) next.searchParams.set('page', page + 1);
+      return new Response(JSON.stringify(list.slice((page - 1) * size, page * size)), { status: 200, headers: { 'content-type': 'application/json', ...(next ? { link: `<${next}>; rel="next"` } : {}) } });
+    }
     if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
     return json({ message: `fake: unhandled ${method} ${p}` }, 500);
   };
