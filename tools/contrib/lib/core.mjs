@@ -234,6 +234,8 @@ export function checkPullRequest({ body, author, files, state, issueOpen, isTask
 // ---- registry --------------------------------------------------------------
 
 const REPO_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+/** True for a well-formed `owner/name` (a name made only of dots is not a repository). */
+export const isRepoName = (r) => typeof r === 'string' && REPO_NAME.test(r) && r.split('/')[1].replace(/\./g, '') !== '';
 
 /**
  * Validate the catalogue list (catalogue/repos.json): a sorted array of unique `owner/name` strings.
@@ -245,7 +247,7 @@ export function validateRepoList(json) {
   const seen = new Set();
   json.forEach((r, i) => {
     if (typeof r !== 'string') errors.push(`entry ${i}: expected a string, got ${r === null ? 'null' : typeof r}`);
-    else if (!REPO_NAME.test(r) || r.split('/')[1].replace(/\./g, '') === '') errors.push(`entry ${i}: "${r}" is not "owner/name"`);
+    else if (!isRepoName(r)) errors.push(`entry ${i}: "${r}" is not "owner/name"`);
     else if (seen.has(r.toLowerCase())) errors.push(`entry ${i}: "${r}" is listed twice`);
     else seen.add(r.toLowerCase());
   });
