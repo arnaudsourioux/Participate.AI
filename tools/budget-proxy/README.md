@@ -23,10 +23,10 @@ BUDGET_PRICES=prices.signed.json BUDGET_PRICES_PUBKEY=price-key.pub.pem \
 BUDGET_UPSTREAM_KEY_FILE=/run/secrets/anthropic-key \
 node tools/budget-proxy/bin/budget-proxy.mjs        # listens on 127.0.0.1:8787
 
-ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=unused claude
+ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_API_KEY=$(cat .budget/client-token) claude
 ```
 
-- The proxy holds the real key; the agent only gets a placeholder. Requests are forwarded with the real key, which is never logged or returned.
+- The proxy holds the real key; the agent only gets a local client token. At each start the proxy writes a new random token to `<BUDGET_DIR>/client-token` (mode 0600), or uses the one in `BUDGET_CLIENT_TOKEN_FILE`. Every request, `GET /budget` included, must send it as `x-api-key` or `Authorization: Bearer <token>`; otherwise 401 and nothing is reserved. The token is never logged or forwarded upstream. Requests are forwarded with the real key, which is never logged or returned.
 - `--accept-breach`: when an actual cost exceeded its reservation (usually a wrong or stale price table), the proxy refuses to start and prints spent, reserved and cap. Check the journal (`BUDGET_DIR/journal.jsonl`) and the price table, fix the table, then start once with `--accept-breach`: one `ack` entry is written and the ledger works again. On a healthy ledger the flag writes nothing. It is a command-line flag, not an environment variable, so it cannot stay set by accident; unknown options are refused.
 - Only `POST /v1/messages` (streaming or not) and `POST /v1/messages/count_tokens` are forwarded; other routes get 403. `GET /budget` returns cap, spent, reserved, remaining and state.
 - A request is refused with 400 when its worst case cannot be bounded (unknown model, missing `max_tokens`, server tools such as web search), and with 402 when its worst case does not fit in the remaining budget.
