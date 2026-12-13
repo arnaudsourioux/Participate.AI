@@ -23,8 +23,12 @@ Bug reports and ideas: open a regular issue. Changes to `.github/`, `.contrib-ai
 ```sh
 npm ci --prefix tools/contrib
 npm test --prefix tools/contrib
+npm test --prefix tools/budget-proxy
+node tools/coverage/check.mjs
 ```
-Node 20 or later. No network access in tests: GitHub is simulated in `tools/contrib/test/fake-github.mjs`.
+Node 22 or later for the coverage check (Node 20 or later otherwise). No network access in tests: GitHub is simulated in `tools/contrib/test/fake-github.mjs`, the AI provider in `tools/budget-proxy/test/fake-upstream.mjs`.
+
+**Coverage never goes down.** `tools/coverage/check.mjs` measures line, branch and function coverage of each package (test files excluded; source files no test loads count as uncovered) and fails when any figure is below `tools/coverage/baseline.json`. CI runs it on every PR. When coverage goes up, a maintainer runs `node tools/coverage/check.mjs --update` and commits the new baseline.
 
 ## Review
 A reviewer answers **fix** (update the same PR) or **accept** (merge), against the task's acceptance criteria. If a PR is closed without merge, the task is freed for someone else.
