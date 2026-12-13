@@ -22,6 +22,7 @@ export async function findOrCreateFork(gh, upstream, { login, sleep, pollMs, pol
   let fork;
   try { fork = (await gh.req('POST', `/repos/${upstream}/forks`, {})).data; } catch (e) { throw permissionError(e, `fork ${upstream}`); }
   if (!same(fork.parent?.full_name, up.full_name)) throw new Error(`GitHub returned ${fork.full_name} as your fork, but its parent is ${fork.parent?.full_name || 'missing'}, not ${up.full_name}. Refusing to use it.`);
+  if (!safeRepoName(fork.full_name)) throw new Error(`GitHub returned an unexpected fork name ${JSON.stringify(fork.full_name)}. Refusing to use it.`);
   if (!same(fork.owner.login, login)) throw new Error(`GitHub returned ${fork.full_name} as your fork, but it is not owned by ${login}. Refusing to use it.`);
   for (let i = 0; ; i++) {
     try { await gh.get(`/repos/${fork.full_name}`); break; } catch (e) {
@@ -43,11 +44,25 @@ export async function ensureBranch(gh, forkName, branch, sha) {
   return { created: true, sha };
 }
 
-/** Local git commands for the contributor (values come from GitHub; owner/name are [\w.-] only). */
+const SAFE_NAME = /^[\w.][\w.-]*\/[\w.][\w.-]*$/;
+const SAFE_URL = /^https:\/\/[\w.-]+(:\d+)?\/[\w.][\w.-]*\/[\w.][\w.-]*\.git$/;
+const SAFE_BRANCH = /^task-\d+$/;
+
+/**
+ * Local git commands for the contributor. URLs and the directory come from GitHub, so they are
+ * checked before going into a shell line (fail closed): no leading `-`, no spaces or shell characters.
+ */
 export function gitCommands({ forkUrl, upstreamUrl, branch, dir }) {
+  for (const [what, v, re] of [['fork URL', forkUrl, SAFE_URL], ['upstream URL', upstreamUrl, SAFE_URL], ['branch', branch, SAFE_BRANCH]]) {
+    if (typeof v !== 'string' || !re.test(v)) throw new Error(`Refusing to build git commands: unexpected ${what} ${JSON.stringify(v)}.`);
+  }
+  if (typeof dir !== 'string' || !SAFE_NAME.test(`x/${dir}`) || /^\.+$/.test(dir)) throw new Error(`Refusing to build git commands: unexpected directory ${JSON.stringify(dir)}.`);
   return {
-    new_clone: [`git clone --branch ${branch} ${forkUrl} ${dir}`, `cd ${dir}`, `git remote add upstream ${upstreamUrl}`],
+    new_clone: [`git clone --branch ${branch} -- ${forkUrl} ${dir}`, `cd ${dir}`, `git remote add upstream ${upstreamUrl}`],
     existing_clone: [`git fetch ${forkUrl} ${branch}`, `git checkout -B ${branch} FETCH_HEAD`],
     push: `git push ${forkUrl} ${branch}`,
   };
 }
+
+/** True when `name` is a plain owner/name (letters, digits, `_`, `.`, `-`, not starting with `-`). */
+export const safeRepoName = (name) => typeof name === 'string' && SAFE_NAME.test(name);

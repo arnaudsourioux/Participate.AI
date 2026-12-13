@@ -244,7 +244,7 @@ test('start_work creates the fork, waits for it and branches at the upstream hea
   assert.deepEqual(r.data.allowed_paths, ['src/**']);
   assert.ok(Array.isArray(r.data.denied_paths)); assert.ok('verifier' in r.data);
   assert.equal(r.data.upstream_url, 'https://github.com/org/proj.git');
-  assert.equal(r.data.git.new_clone[0], 'git clone --branch task-1 https://github.com/alice/proj.git proj');
+  assert.equal(r.data.git.new_clone[0], 'git clone --branch task-1 -- https://github.com/alice/proj.git proj');
   assert.equal(r.data.git.push, 'git push https://github.com/alice/proj.git task-1');
   const again = await call('start_work', { number: 1 });
   assert.deepEqual([again.data.fork, again.data.branch_created], ['alice/proj', false]);
@@ -267,6 +267,8 @@ test('start_work refuses a fork with the wrong parent or owner', async () => {
   assert.match((await call('start_work', { number: 1 })).content[0].text, /parent is missing/);
   fake.forkResult = fake.addRepo('eve/proj', { parent: repo });
   assert.match((await call('start_work', { number: 1 })).content[0].text, /not owned by alice/);
+  fake.forkResult = { full_name: 'alice/-u touch', owner: { login: 'alice' }, parent: { full_name: repo } };
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /unexpected fork name/);
 });
 
 test('start_work reports permission errors with the scope needed', async () => {
