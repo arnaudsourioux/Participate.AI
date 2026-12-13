@@ -15,5 +15,3 @@ concurrency:
 jobs:
   contrib:
     uses: {{PLATFORM_REPO}}/.github/workflows/reusable-pr-check.yml@{{REF}}
-    with:
-      tools_ref: {{REF}}

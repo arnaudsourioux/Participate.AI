@@ -12,5 +12,3 @@ concurrency:
 jobs:
   contrib:
     uses: {{PLATFORM_REPO}}/.github/workflows/reusable-commands.yml@{{REF}}
-    with:
-      tools_ref: {{REF}}

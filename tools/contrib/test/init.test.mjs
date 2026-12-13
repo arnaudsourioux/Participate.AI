@@ -129,8 +129,7 @@ test('generated workflows: valid YAML, explicit permissions, only pinned platfor
     assert.ok(jobs.length > 0);
     for (const j of jobs) {
       assert.match(j.uses, new RegExp(`^${PLATFORM_REPO.replace('.', '\\.')}/\\.github/workflows/reusable-(commands|pr|pr-check|sweep)\\.yml@${SHA}$`), f.path);
-      assert.deepEqual(Object.keys(j).filter((k) => !['uses', 'with'].includes(k)), [], `${f.path}: no steps in callers`);
-      if (!j.uses.includes('reusable-pr.yml')) assert.equal(j.with.tools_ref, SHA, f.path);
+      assert.deepEqual(Object.keys(j), ['uses'], `${f.path}: callers only pin the reusable workflow`);
     }
   }
   const pr = parseYaml(byPath(files)['.github/workflows/contrib-pr.yml']);
