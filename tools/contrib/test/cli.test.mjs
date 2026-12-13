@@ -79,7 +79,15 @@ test('sweep, labels, doctor', async () => {
   assert.equal(bad.code, 1); assert.match(bad.stdout, /error: labels: missing/);
   assert.match((await run(['labels'])).stdout, /label task created/);
   const ok = await run(['doctor']);
-  assert.equal(ok.code, 0, ok.stdout); assert.match(ok.stdout, /ok: \.contrib-ai\.yml: valid\nok: labels: present/);
+  assert.equal(ok.code, 0, ok.stdout); assert.match(ok.stdout, /ok: \.contrib-ai\.yml: valid\nok: labels: present\nok: actions: enabled\n/);
+  fake.db.settings.workflow = 403;
+  const noAdmin = await run(['doctor']);
+  assert.equal(noAdmin.code, 1); assert.match(noAdmin.stdout, /error: workflow token: cannot read \(admin token needed; HTTP 403\).* https:\/\/github\.com\/org\/proj\/settings\/actions/);
+  const skipped = await run(['doctor', '--skip-settings']);
+  assert.equal(skipped.code, 0, skipped.stdout); assert.doesNotMatch(skipped.stdout, /actions|workflow token/);
+  const typo = await run(['doctor', '--skip']);
+  assert.equal(typo.code, 2); assert.match(typo.stderr, /unknown doctor argument/);
+  fake.db.settings.workflow = { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false };
 });
 
 test('seed: dry run creates nothing, then one issue per seed file', async () => {

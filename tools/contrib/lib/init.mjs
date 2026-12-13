@@ -27,7 +27,8 @@ export const USAGE = `usage: contrib <command>
   contrib sweep                     all open tasks + open PRs (scheduled safety net)
   contrib pr                        handle the PR event in $GITHUB_EVENT_PATH (workflow_run or pull_request_target)
   contrib registry <out-dir> [repos.json] [--previous <path-or-https-url>]   write registry.json; incremental with --previous
-  contrib doctor                    check .contrib-ai.yml and labels; exit 1 if a check fails
+  contrib doctor [--skip-settings]  check .contrib-ai.yml, labels and the Actions settings (admin token; --skip-settings
+                                    leaves those out); exit 1 if a check fails
   contrib labels                    create the labels task, task:proposed, contrib:claimed
   contrib seed <dir> [--dry-run]    create one \`task\` issue per <dir>/*.md not already present (by title)
   contrib help                      this message (also --help)
@@ -36,7 +37,7 @@ All commands except init and help read the repository from $GITHUB_REPOSITORY (o
 export const NEXT_STEPS = `Next steps:
   1. Review the files, commit and push them (AGENT.md and .contrib-ai.yml are yours to edit).
   2. GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=... contrib labels    create the task labels
-  3. GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=... contrib doctor    check the configuration and labels
+  3. GITHUB_REPOSITORY=<owner>/<repo> GITHUB_TOKEN=... contrib doctor    check the configuration, labels and Actions settings
   4. Create task issues (issue form "Task proposal", or contrib seed <dir>) and label them \`task\`.
   5. Register the repository in the catalogue (repos.json in ${PLATFORM_REPO}).`;
 
