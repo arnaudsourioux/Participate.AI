@@ -1,0 +1,9 @@
+{
+  "models": {
+    "test-small": { "input": 1, "output": 5, "cache_write": 1.25, "cache_read": 0.1 },
+    "test-large": {
+      "input": 3, "output": 15, "cache_write": 3.75, "cache_read": 0.3,
+      "long_context": { "above_input_tokens": 200000, "input": 6, "output": 22.5, "cache_write": 7.5, "cache_read": 0.6 }
+    }
+  }
+}
