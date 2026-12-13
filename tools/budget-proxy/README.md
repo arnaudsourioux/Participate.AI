@@ -17,6 +17,21 @@ Rules enforced by the ledger:
 - One proxy per journal directory: opening the ledger creates `journal.lock` (pid and start time) and a second proxy on the same `BUDGET_DIR` refuses to start, so two processes cannot each spend the full cap. The lock is removed on a clean stop (SIGINT, SIGTERM, start-up refusal).
 - A stale lock (after `kill -9`, a second SIGINT/SIGTERM during shutdown, a crash or a power loss) is never removed automatically. Check that no proxy runs (the pid in `journal.lock`, e.g. `ps -p <pid>`), then delete the file: `rm <BUDGET_DIR>/journal.lock`. Reservations left open count as spent on the next start.
 
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BUDGET_CAP_USD` | required | Hard cap in USD |
+| `BUDGET_DIR` | `./.budget` | Journal directory; one proxy per directory (`journal.lock`) |
+| `BUDGET_PRICES` | required | Signed price table (JSON) |
+| `BUDGET_PRICES_PUBKEY` | required | Ed25519 public key (PEM) that signed the table |
+| `BUDGET_PRICES_MAX_AGE_DAYS` | 30 | Refuse a price table older than this |
+| `BUDGET_UPSTREAM_KEY_FILE` | none | File holding the real provider key (preferred) |
+| `BUDGET_UPSTREAM_KEY` | none | The real provider key, if no key file |
+| `BUDGET_UPSTREAM_URL` | `https://api.anthropic.com` | Provider base URL |
+| `BUDGET_PORT` | 8787 | Port on 127.0.0.1 (0 = any free port) |
+| `BUDGET_CLIENT_TOKEN_FILE` | none | Local token agents must send; if unset, a new one is written to `<BUDGET_DIR>/client-token` at each start |
+
 ## Running it with Claude Code
 
 ```sh

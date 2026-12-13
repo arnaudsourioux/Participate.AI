@@ -8,5 +8,10 @@
     "lines": 100,
     "branches": 96.88,
     "functions": 95.23
+  },
+  "tools/docs-check": {
+    "lines": 100,
+    "branches": 98.29,
+    "functions": 97.95
   }
 }

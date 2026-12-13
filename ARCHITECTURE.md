@@ -22,8 +22,29 @@ This document describes what the code in this repository does today. The code is
 | Catalogue | `catalogue/index.html`, `catalogue/repos.json` | GitHub Pages | Static page reading `registry.json`; `repos.json` lists extra repositories to index (the hosting repository is always included) |
 | Budget proxy (E3a, in progress) | `tools/budget-proxy/` | contributor machine | Local HTTP proxy enforcing a hard spending cap on the Anthropic Messages API |
 | Coverage ratchet | `tools/coverage/` | CI | Fails when coverage falls below `baseline.json` |
+| Docs checker | `tools/docs-check/` | CI, any machine | Internal links and anchors, code/docs consistency (MCP tools, CLI subcommands, config keys, proxy variables), Mermaid block extraction, external links (report only) |
 
-Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the budget proxy uses only Node's standard library. Node 20+ (22 in CI).
+Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the budget proxy and the docs checker use only Node's standard library (the `docs` workflow fetches a pinned `@mermaid-js/mermaid-cli` in CI only). Node 20+ (22 in CI).
+
+### Configuration (`.contrib-ai.yml`)
+Read from the default branch, merged over the built-in defaults (`DEFAULT_CONFIG` in `core.mjs`, one level deep); `contrib doctor` validates it. Every key below must stay documented here: the `docs` workflow fails otherwise.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `category` | `open-source` | Shown in the registry and catalogue (`open-source`, `civic`, `general-interest`, `research`) |
+| `lease.minutes` | 120 | Reservation granted by `/claim` |
+| `lease.extend_minutes` | 120 | Extension granted by each `/heartbeat` |
+| `lease.max_hours` | 12 | Hard limit of one reservation |
+| `lease.max_active` | 3 | Tasks one account can hold at once |
+| `review.stale_days` | 7 | Frees a task whose PR got changes requested and no push or reply for this long |
+| `review.peer_reviews` | 0 | Peer reviews wanted per PR (0 = off, D18) |
+| `review.review_minutes` | 120 | Lifetime of a reserved review slot |
+| `review.min_merged_prs` | 1 | Merged PRs a reviewer needs in the repository |
+| `metadata.mode` | `warn` | `warn` flags PRs without the metadata block, `block` fails the `contrib-ai/task` status |
+| `paths.allow` | `["**"]` | Default scope of a task PR; a task's `Allowed paths` narrows it |
+| `paths.deny` | `.github/**`, `.contrib-ai.yml` | Paths a task PR can never touch |
+| `verifier` | none | Command shown to agents (`get_task`); CI runs `verify.yml` |
+| `auto_merge` | `false` | Not implemented |
 
 ### Workflows
 | File | Trigger | Token | Does |
@@ -34,6 +55,7 @@ Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the bud
 | `contrib-sweep.yml` | cron every 15 min, manual | same as PR check | Safety net: reconciles every open task, closed tasks still labelled claimed, and open task PRs |
 | `registry.yml` | push to main, nightly cron, manual | `contents: read`, `pages: write`, `id-token: write` | Builds `registry.json` (incremental from the published one on push and manual runs; full scan nightly or when the published file cannot be read) and deploys the catalogue. Own concurrency group `pages` |
 | `verify.yml` | `pull_request`, push to main | `contents: read` | Runs the tests of every package and the coverage ratchet on PR code |
+| `docs.yml` | `pull_request`, push to main; weekly cron and manual for external links | `contents: read` | `docs-check`: broken internal links or anchors and undocumented MCP tools, CLI subcommands, config keys or proxy variables fail the job; renders every Mermaid block with mermaid-cli; external links only on the cron or manual run (report, never on PRs). Not a required status |
 
 `pull_request` + `workflow_run` replaces `pull_request_target`, which GitHub blocks by default on public repositories since 2026-12-02. The commands, PR check and sweep share the concurrency group `contrib-ai-state` with `cancel-in-progress: false`; GitHub keeps only one pending run per group, so a dropped run is caught by the next sweep. Observed: the scheduled sweep runs irregularly, up to about an hour late.
 

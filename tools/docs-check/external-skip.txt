@@ -1,0 +1,5 @@
+# External links not fetched by `docs-check --external`: one regular expression per line.
+# Pages that need a sign-in or block automated clients.
+^https://claude\.ai/
+^https://(www\.)?producthunt\.com/
+^https://(x|twitter)\.com/
