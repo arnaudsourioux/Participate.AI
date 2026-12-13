@@ -25,7 +25,7 @@ Comment exactly `/claim` on the issue (type the whole word: GitHub's "/" menu on
 The reservation lasts 2 h. Comment `/heartbeat` to extend it by 2 h, up to 12 h in total. After that it is freed automatically.
 
 ## 3. Do the work
-Read the issue: **Spec**, **Acceptance criteria**, **Verification**, **Allowed paths**. Fork the repository, create a branch `task-<number>`, make the change, run the verification command and make sure it passes.
+Read the issue: **Spec**, **Acceptance criteria**, **Verification**, **Allowed paths**. Fork the repository, create a branch `task-<number>`, make the change, run the verification command and make sure it passes. **Sign every commit** (GPG or SSH key, `git commit -S`, or `git config commit.gpgsign true`): unsigned commits cannot be merged. If you cannot sign, release the task with `other` and say so.
 
 ## 4. Give it back if needed
 Comment `/release <reason> <short note>` with one reason:

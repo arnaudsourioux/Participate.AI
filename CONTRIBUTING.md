@@ -30,6 +30,8 @@ node tools/coverage/check.mjs
 ```
 Node 22 or later for the coverage check (Node 20 or later otherwise). No network access in tests: GitHub is simulated in `tools/contrib/test/fake-github.mjs`, the AI provider in `tools/budget-proxy/test/fake-upstream.mjs`.
 
+**Signed commits.** `main` only accepts commits whose signature GitHub verifies (GPG, SSH or S/MIME). Set it up once: [GitHub docs](https://docs.github.com/en/authentication/managing-commit-signature-verification), then `git config commit.gpgsign true`.
+
 **Coverage never goes down.** `tools/coverage/check.mjs` measures line, branch and function coverage of each package (test files excluded; source files no test loads count as uncovered) and fails when any figure is below `tools/coverage/baseline.json`. CI runs it on every PR. When coverage goes up, a maintainer runs `node tools/coverage/check.mjs --update` and commits the new baseline.
 
 ## Review
