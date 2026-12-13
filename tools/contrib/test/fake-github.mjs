@@ -1,7 +1,7 @@
 // In-memory GitHub used by tests: implements only the endpoints the tools call.
 export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
   let nextId = 1000;
-  const db = { reviews: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
+  const db = { reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
 
   const api = {
@@ -48,6 +48,7 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     if (p === '/labels') { db.labels ||= []; if (method === 'POST') { db.labels.push(b); return json(b, 201); } return json(db.labels); }
     if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'GET') { const x = db.pulls.get(+m[1]); return x ? json(x) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/pulls\/(\d+)\/reviews$/))) return json(db.reviews.get(+m[1]) || []);
+    if ((m = p.match(/^\/pulls\/(\d+)\/comments$/))) return json(db.reviewComments.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((filename) => ({ filename })));
     if (p === '/pulls') { const st = u.searchParams.get('state'); return json([...db.pulls.values()].filter((x) => x.state === st)); }
     if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
