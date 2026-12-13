@@ -1,12 +1,12 @@
 {
   "tools/contrib": {
     "lines": 100,
-    "branches": 97.76,
-    "functions": 96.31
+    "branches": 97.92,
+    "functions": 96.34
   },
   "tools/budget-proxy": {
     "lines": 100,
-    "branches": 96.57,
-    "functions": 94.73
+    "branches": 96.88,
+    "functions": 95.23
   }
 }
