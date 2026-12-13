@@ -125,6 +125,58 @@ test('property: spend never exceeds the cap under random interleavings and resta
   }
 });
 
+// Invariant with overruns: a breach blocks every reservation (restarts included)
+// until an ack; an ack never adds budget; acks are only written for a breach.
+test('property: breaches and acks never let a reservation exceed the cap', () => {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  const count = (dir, t) => fs.readFileSync(journal(dir), 'utf8').split('\n').filter((x) => x && JSON.parse(x).t === t).length;
+  for (let run = 0; run < 300; run++) {
+    const dir = tmp();
+    const capUsd = Math.round(rnd() * 5e6) / 1e6 + 0.000001;
+    const cap = toMicros(capUsd);
+    let l = openLedger({ dir, capUsd });
+    let open = [];
+    let n = 0;
+    let breaches = 0;
+    for (let step = 0; step < 40; step++) {
+      const x = rnd();
+      const before = l.status();
+      if (x < 0.45) {
+        const id = `r${n++}`;
+        const amt = Math.round(rnd() * capUsd * 0.6 * 1e6) / 1e6;
+        const r = l.reserve(id, amt);
+        if (before.state !== 'ok') assert.equal(r.ok, false, `run ${run} step ${step}: reserved while ${before.state}`);
+        if (r.ok) {
+          open.push([id, amt]);
+          const s = l.status();
+          assert.ok(toMicros(s.spent_usd) + toMicros(s.reserved_usd) <= cap, `run ${run} step ${step}: over cap`);
+        }
+      } else if (x < 0.8 && open.length) {
+        const [id, amt] = open.splice(Math.floor(rnd() * open.length), 1)[0];
+        const over = rnd() < 0.2; // wrong price table: actual cost above the reservation
+        const actual = over ? amt + Math.round(rnd() * capUsd * 1e6) / 1e6 + 0.000001 : Math.floor(rnd() * amt * 1e6) / 1e6;
+        const r = l.settle(id, actual);
+        assert.equal(r.ok, true);
+        if (r.breached) breaches++;
+      } else if (x < 0.9) {
+        l.close(); l = openLedger({ dir, capUsd }); open = [];
+        assert.equal(l.status().state, before.state, `run ${run} step ${step}: restart changed the state`);
+      } else {
+        const acks = count(dir, 'ack');
+        l.close(); l = openLedger({ dir, capUsd, acceptBreach: true }); open = [];
+        const s = l.status();
+        assert.equal(s.state, 'ok');
+        assert.equal(count(dir, 'ack'), acks + (before.state === 'breached' ? 1 : 0), `run ${run} step ${step}: ack count`);
+        assert.ok(toMicros(s.spent_usd) >= toMicros(before.spent_usd), `run ${run} step ${step}: ack lowered spent`);
+      }
+    }
+    l.close();
+    assert.ok(count(dir, 'ack') <= breaches, `run ${run}: more acks than breaches`);
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+
 test('invalid amounts are refused without touching the ledger', () => {
   const dir = tmp();
   const l = openLedger({ dir, capUsd: 1 });
