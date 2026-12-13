@@ -47,7 +47,7 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     }
     if ((m = p.match(/^\/issues\/(\d+)$/)) && method === 'GET') { const i = db.issues.get(+m[1]) || db.pulls.get(+m[1]); return i ? json(i.head ? { ...i, pull_request: {} } : i) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/issues\/(\d+)\/comments$/))) {
-      if (method === 'GET') return json(db.comments.filter((c) => c.issue === +m[1]));
+      if (method === 'GET') return db.issues.has(+m[1]) || db.pulls.has(+m[1]) || db.comments.some((c) => c.issue === +m[1]) ? json(db.comments.filter((c) => c.issue === +m[1])) : json({ message: 'Not Found' }, 404);
       const c = { id: nextId++, issue: +m[1], user: api.actor || bot, body: b.body, author_association: 'NONE', created_at: api.now || new Date().toISOString() }; db.comments.push(c); return json(c, 201);
     }
     if ((m = p.match(/^\/issues\/comments\/(\d+)$/)) && method === 'PATCH') { const c = db.comments.find((x) => x.id === +m[1]); c.body = b.body; return json(c); }

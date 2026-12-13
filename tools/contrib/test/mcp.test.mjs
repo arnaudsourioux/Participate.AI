@@ -269,6 +269,19 @@ test('pr_status: green PR, changes requested shows the deadline that frees the t
   assert.ok(r.platform_messages.every((m) => !m.body.includes('contrib-ai:state')), 'state comment left out');
 });
 
+test('pr_status: Task line pointing to a missing issue still returns the check reasons', async () => {
+  const fake = fakeGitHub({ repo });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  await checkPR(gh, repo, fake.addPull(6, { login: 'alice', body: META(999, 'Model: m\n'), files: ['src/a.js'], sha: 'h6' }));
+  const { call } = await connect(fake, { runWorkflow: false });
+  const r = (await call('pr_status', { number: 6 })).data;
+  assert.equal(r.task.number, 999);
+  assert.match(r.task.error, /404/);
+  assert.equal(r.task_check.result, 'blocking');
+  assert.ok(r.task_check.reasons.length > 0, 'reasons still listed');
+  assert.deepEqual(r.platform_messages.map((m) => m.on), ['pr']);
+});
+
 test('pr_status: PR without a task, unknown PR is a tool error', async () => {
   const fake = fakeGitHub({ repo });
   fake.addPull(4, { login: 'maint', body: null, state: 'closed', merged_at: '2026-12-13T00:00:00Z' });

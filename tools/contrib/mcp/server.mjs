@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { client, loadState, openTasks, isPlatform } from '../lib/github.mjs';
 import { RELEASE_REASONS, LABEL_CLAIMED, CHECK_MARKER, isActive, taskPaths, currentReviews, parseMetadata } from '../lib/core.mjs';
 import { getConfig } from '../lib/ops.mjs';
-import { readReview, readChecks, parseCheckComment, platformComments, staleDeadline, changedFiles, fetchCommand, UNTRUSTED_NOTE, PR_CODE_WARNING } from '../lib/pr.mjs';
+import { readReview, reviewVerdict, readChecks, parseCheckComment, platformComments, staleDeadline, changedFiles, fetchCommand, UNTRUSTED_NOTE, PR_CODE_WARNING } from '../lib/pr.mjs';
 
 export function createServer({ gh = client(), defaults = (process.env.CONTRIB_REPOS || '').split(',').filter(Boolean), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 10000, pollMax = 12 } = {}) {
   const server = new McpServer({ name: 'contrib-ai', version: '0.1.0' });
@@ -91,28 +91,31 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     const pr = await gh.get(`/repos/${r}/pulls/${number}`);
     const sha = pr.head?.sha;
     const prComments = await gh.all(`/repos/${r}/issues/${number}/comments`);
+    const reviews = await gh.all(`/repos/${r}/pulls/${number}/reviews`); // read once: verdict and stale deadline
     const check = prComments.find((c) => isPlatform(c) && c.body?.includes(CHECK_MARKER));
     const taskNo = parseMetadata(pr.body || '').task;
     let task = null, taskComments = [];
     if (taskNo) {
-      const { state, comments } = await loadState(gh, r, taskNo);
-      taskComments = comments;
-      task = { number: taskNo, reservation: summary(state) };
-      if (state.lease && state.pr === number) {
-        const days = (await getConfig(gh, r)).review.stale_days;
-        const reviews = await gh.all(`/repos/${r}/pulls/${number}/reviews`);
-        const holderComments = prComments.filter((c) => c.user?.login === state.lease.user).map((c) => c.created_at);
-        task.stale_deadline = staleDeadline({ reviews, headSha: sha, holder: state.lease.user, holderComments, now: new Date(), days });
+      const loaded = await loadState(gh, r, taskNo).catch((e) => ({ error: e.message }));
+      if (loaded.error) task = { number: taskNo, error: loaded.error }; // a wrong Task: line (missing issue) must not hide the check reasons
+      else {
+        const { state, comments } = loaded;
+        taskComments = comments;
+        task = { number: taskNo, reservation: summary(state) };
+        if (state.lease && state.pr === number) {
+          const days = (await getConfig(gh, r)).review.stale_days;
+          const holderComments = prComments.filter((c) => c.user?.login === state.lease.user).map((c) => c.created_at);
+          task.stale_deadline = staleDeadline({ reviews, headSha: sha, holder: state.lease.user, holderComments, now: new Date(), days });
+        }
       }
     }
-    const review = await readReview(gh, r, number);
     return text({
       number, url: pr.html_url, state: pr.merged_at ? 'merged' : pr.state, head_sha: sha,
       mergeable: pr.mergeable ?? null, mergeable_state: pr.mergeable_state ?? null,
       ...(await readChecks(gh, r, sha)),
       task_check: check ? parseCheckComment(check.body) : null,
       platform_messages: platformComments([prComments, 'pr'], [taskComments, `task #${taskNo}`]),
-      review: { verdict: review.verdict, reviews: review.reviews },
+      review: reviewVerdict(reviews),
       task,
       for_reviewers: { files: await changedFiles(gh, r, number), fetch: fetchCommand(r, number), warning: PR_CODE_WARNING },
       note: UNTRUSTED_NOTE,
