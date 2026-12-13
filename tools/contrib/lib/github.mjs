@@ -10,7 +10,7 @@ export function client({ token = process.env.GITHUB_TOKEN, api = process.env.GIT
     });
     if (res.status === 204) return null;
     const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(`GitHub ${method} ${path} -> ${res.status} ${data?.message || ''}`);
+    if (!res.ok) throw Object.assign(new Error(`GitHub ${method} ${path} -> ${res.status} ${data?.message || ''}`), { status: res.status });
     return { data, link: res.headers.get('link') };
   }
   async function all(path) {
