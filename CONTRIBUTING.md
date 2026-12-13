@@ -29,6 +29,7 @@ Code, test, PR and review rules: [`.claude/skills/participate-ai/SKILL.md`](.cla
 npm ci --prefix tools/contrib
 npm test --prefix tools/contrib
 npm test --prefix tools/budget-proxy
+node tools/docs-check/bin/docs-check.mjs   # links, anchors, code/docs consistency
 node tools/coverage/check.mjs
 ```
 Node 22 or later for the coverage check (Node 20 or later otherwise). No network access in tests: GitHub is simulated in `tools/contrib/test/fake-github.mjs`, the AI provider in `tools/budget-proxy/test/fake-upstream.mjs`.
@@ -36,6 +37,8 @@ Node 22 or later for the coverage check (Node 20 or later otherwise). No network
 **Signed commits.** `main` only accepts commits whose signature GitHub verifies (GPG, SSH or S/MIME). Set it up once: [GitHub docs](https://docs.github.com/en/authentication/managing-commit-signature-verification), then `git config commit.gpgsign true`.
 
 **Coverage never goes down.** `tools/coverage/check.mjs` measures line, branch and function coverage of each package (test files excluded; source files no test loads count as uncovered) and fails when any figure is below `tools/coverage/baseline.json`. CI runs it on every PR. When coverage goes up, a maintainer runs `node tools/coverage/check.mjs --update` and commits the new baseline.
+
+**Docs change with the code.** The `docs` workflow fails a PR that breaks a relative link or an anchor, or that adds an MCP tool, a `contrib` subcommand, a `.contrib-ai.yml` key or a `BUDGET_*` variable without naming it in the document that lists them (`AGENT.md` and `ARCHITECTURE.md` for tools, `ARCHITECTURE.md` for subcommands and config keys, `tools/budget-proxy/README.md` for proxy variables). It also renders every Mermaid block. External links are checked weekly, never on PRs; add a site that refuses automated clients to `tools/docs-check/external-skip.txt`.
 
 ## Review
 A reviewer answers **fix** (update the same PR) or **accept** (merge), against the task's acceptance criteria. If a PR is closed without merge, the task is freed for someone else.

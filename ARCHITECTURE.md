@@ -16,14 +16,35 @@ This document describes what the code in this repository does today. The code is
 | Project config | `.contrib-ai.yml` | read by workflows from the default branch | Lease times, limits, path scope, metadata mode, review settings. `verifier` is only shown to agents (`get_task`); CI runs `verify.yml` |
 | Core logic | `tools/contrib/lib/core.mjs` | everywhere | Pure functions: command parsing, state encode/decode, lease rules, review rules, PR check, scope globs, metadata and effort parsing, registry entries. No network, no clock reads |
 | GitHub operations | `tools/contrib/lib/ops.mjs`, `github.mjs` | Actions, CLI, MCP | Combine core logic with GitHub REST calls: `reconcileIssue`, `checkPR`, `closedPR`, `sweep`, `buildRegistry`. `github.mjs` is a dependency-free REST client plus state load/save |
-| CLI | `tools/contrib/bin/contrib.mjs` | Actions, maintainer machine | Subcommands `issue`, `pr`, `sweep`, `registry`, `doctor`, `labels`, `seed` |
+| CLI | `tools/contrib/bin/contrib.mjs` | Actions, maintainer machine | Subcommands `init` (adopting repository: writes caller workflows and config from `tools/contrib/templates/`), `issue`, `pr`, `sweep`, `registry`, `doctor`, `labels`, `seed`, `help` (also `--help`) |
 | MCP server | `tools/contrib/mcp/server.mjs` | contributor machine (stdio) | Tools `list_tasks`, `get_task`, `my_tasks`, `claim_task`, `heartbeat_task`, `release_task`, `claim_review`, `submit_review`, `get_review`, `pr_block` (no tool for `/release-review`). Posts commands as the contributor and polls the state comment for the result (every 10 s, up to 2 min) |
 | Workflows | `.github/workflows/` | GitHub Actions | See below |
 | Catalogue | `catalogue/index.html`, `catalogue/repos.json` | GitHub Pages | Static page reading `registry.json`; `repos.json` lists extra repositories to index (the hosting repository is always included) |
 | Budget proxy (E3a, in progress) | `tools/budget-proxy/` | contributor machine | Local HTTP proxy enforcing a hard spending cap on the Anthropic Messages API |
 | Coverage ratchet | `tools/coverage/` | CI | Fails when coverage falls below `baseline.json` |
+| Docs checker | `tools/docs-check/` | CI, any machine | Internal links and anchors, code/docs consistency (MCP tools, CLI subcommands, config keys, proxy variables), Mermaid block extraction, external links (report only) |
 
-Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the budget proxy uses only Node's standard library. Node 20+ (22 in CI).
+Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the budget proxy and the docs checker use only Node's standard library (the `docs` workflow fetches a pinned `@mermaid-js/mermaid-cli` in CI only). Node 20+ (22 in CI).
+
+### Configuration (`.contrib-ai.yml`)
+Read from the default branch, merged over the built-in defaults (`DEFAULT_CONFIG` in `core.mjs`, one level deep); `contrib doctor` validates it. Every key below must stay documented here: the `docs` workflow fails otherwise.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `category` | `open-source` | Shown in the registry and catalogue (`open-source`, `civic`, `general-interest`, `research`) |
+| `lease.minutes` | 120 | Reservation granted by `/claim` |
+| `lease.extend_minutes` | 120 | Extension granted by each `/heartbeat` |
+| `lease.max_hours` | 12 | Hard limit of one reservation |
+| `lease.max_active` | 3 | Tasks one account can hold at once |
+| `review.stale_days` | 7 | Frees a task whose PR got changes requested and no push or reply for this long |
+| `review.peer_reviews` | 0 | Peer reviews wanted per PR (0 = off, D18) |
+| `review.review_minutes` | 120 | Lifetime of a reserved review slot |
+| `review.min_merged_prs` | 1 | Merged PRs a reviewer needs in the repository |
+| `metadata.mode` | `warn` | `warn` flags PRs without the metadata block, `block` fails the `contrib-ai/task` status |
+| `paths.allow` | `["**"]` | Default scope of a task PR; a task's `Allowed paths` narrows it |
+| `paths.deny` | `.github/**`, `.contrib-ai.yml` | Paths a task PR can never touch |
+| `verifier` | none | Command shown to agents (`get_task`); CI runs `verify.yml` |
+| `auto_merge` | `false` | Not implemented |
 
 ### Workflows
 | File | Trigger | Token | Does |
@@ -34,6 +55,7 @@ Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the bud
 | `contrib-sweep.yml` | cron every 15 min, manual | same as PR check | Safety net: reconciles every open task, closed tasks still labelled claimed, and open task PRs |
 | `registry.yml` | push to main, nightly cron, manual | `contents: read`, `pages: write`, `id-token: write` | Builds `registry.json` (incremental from the published one on push and manual runs; full scan nightly or when the published file cannot be read) and deploys the catalogue. Own concurrency group `pages` |
 | `verify.yml` | `pull_request`, push to main | `contents: read` | Runs the tests of every package and the coverage ratchet on PR code |
+| `docs.yml` | `pull_request`, push to main; weekly cron and manual for external links | `contents: read` | `docs-check`: broken internal links or anchors and undocumented MCP tools, CLI subcommands, config keys or proxy variables fail the job; renders every Mermaid block with mermaid-cli; external links only on the cron or manual run (report, never on PRs). Not a required status |
 
 The four `contrib-*` workflows are thin callers: each holds the trigger, `permissions:` and concurrency, and its job calls a reusable workflow (`on: workflow_call`) that does the work: `reusable-commands.yml`, `reusable-pr.yml`, `reusable-pr-check.yml`, `reusable-sweep.yml`. The reusable workflows check out only the platform tools, from their own source (`job.workflow_repository` at `job.workflow_sha`, the commit the caller pinned in `uses:`), into `.contrib-ai-tools/` with `persist-credentials: false`, install them with `npm ci --omit=dev --ignore-scripts` and run `contrib` with the caller's `GITHUB_TOKEN` (capped by the caller's `permissions:`). They never check out the caller repository. No caller input chooses which code runs: an earlier design with a `tools_ref` input was dropped because CodeQL flags it as an untrusted checkout in a privileged context (`github.sha` and `github.ref` are the caller's inside a called workflow, hence the `job.*` context). Only input: `node_version` (default `22`); `reusable-pr.yml` takes none. No secrets. The job filters (issue comment with a `/`, not on a PR, not a bot; `workflow_run` from a `pull_request`) live in the reusable workflows so a caller cannot drop them. This repository calls them locally (`uses: ./.github/workflows/…`, which resolves to the default-branch commit for all three triggers); an adopting repository pins a tag or full SHA, e.g. `uses: arnaudsourioux/participate.ai/.github/workflows/reusable-sweep.yml@v0.1.0`. Its PR event caller must be named exactly `contrib-ai PR event`, which its PR check caller's `workflow_run` matches. Fork PRs from first-time contributors wait until a maintainer approves the workflow run (repository setting *Actions > General > Fork pull request workflows*).
 
