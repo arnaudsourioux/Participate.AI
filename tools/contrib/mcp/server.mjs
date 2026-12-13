@@ -47,6 +47,26 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     return text(include_reserved ? tasks : tasks.filter((t) => !t.reserved));
   }));
 
+  server.registerTool('my_tasks', {
+    title: 'My reservations', description: 'Tasks currently held by you (the token\'s user), across CONTRIB_REPOS or the given repo: status, expiry, linked PR. Use it to resume work and to send /heartbeat before expiry.',
+    inputSchema: { repo: repoArg },
+  }, safe(async ({ repo }) => {
+    const login = (await whoami()).toLowerCase();
+    const repos = repo ? [repo] : defaults;
+    if (!repos.length) throw new Error('repo is required (or set CONTRIB_REPOS)');
+    const now = new Date(), out = [];
+    for (const r of repos) {
+      const issues = await gh.all(`/repos/${r}/issues?state=open&labels=${encodeURIComponent(LABEL_CLAIMED)}`);
+      for (const i of issues) {
+        if (i.pull_request) continue;
+        const { state } = await loadState(gh, r, i.number);
+        if (state.lease?.user?.toLowerCase() !== login || !(state.pr || isActive(state.lease, now))) continue;
+        out.push({ repo: r, number: i.number, title: i.title, url: i.html_url, ...summary(state, now) });
+      }
+    }
+    return text(out);
+  }));
+
   server.registerTool('get_task', {
     title: 'Read a task', description: 'Specification, acceptance criteria, allowed paths and reservation status of one task.',
     inputSchema: { repo: repoArg, number: z.number().int().positive() },

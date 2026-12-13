@@ -29,7 +29,7 @@ async function connect(fake, { runWorkflow = true } = {}) {
 test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['claim_task', 'get_task', 'heartbeat_task', 'list_tasks', 'pr_block', 'release_task']);
+  assert.deepEqual(names, ['claim_task', 'get_task', 'heartbeat_task', 'list_tasks', 'my_tasks', 'pr_block', 'release_task']);
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
@@ -67,4 +67,24 @@ test('bad input is reported as a tool error', async () => {
   const { call } = await connect(fakeGitHub({ repo }));
   const r = await call('get_task', { number: 99 });
   assert.equal(r.isError, true);
+});
+
+test('my_tasks lists only my active reservations, across repositories', async () => {
+  const fa = fakeGitHub({ repo: 'org/a' }), fb = fakeGitHub({ repo: 'org/b' });
+  const route = (url, opts) => (url.includes('/repos/org/b') ? fb : fa).fetch(url, opts);
+  const gha = client({ token: 'x', fetchImpl: fa.fetch }), ghb = client({ token: 'x', fetchImpl: fb.fetch });
+  fa.addIssue(1, { title: 'A1' }); fa.addIssue(2, { title: 'A2' }); fb.addIssue(7, { title: 'B7' });
+  fa.comment(1, 'alice', '/claim'); fa.comment(2, 'bob', '/claim'); fb.comment(7, 'Alice', '/claim');
+  await reconcileIssue(gha, 'org/a', 1, { log: () => {} }); await reconcileIssue(gha, 'org/a', 2, { log: () => {} });
+  await reconcileIssue(ghb, 'org/b', 7, { log: () => {} });
+  fa.actor = fb.actor = { login: 'alice', type: 'User' };
+  const server = createServer({ gh: client({ token: 'x', fetchImpl: route }), defaults: ['org/a', 'org/b'], sleep: async () => {} });
+  const [x, y] = InMemoryTransport.createLinkedPair();
+  const c = new Client({ name: 'test', version: '0' });
+  await Promise.all([server.connect(x), c.connect(y)]);
+  const mine = JSON.parse((await c.callTool({ name: 'my_tasks', arguments: {} })).content[0].text);
+  assert.deepEqual(mine.map((t) => [t.repo, t.number, t.status]), [['org/a', 1, 'reserved'], ['org/b', 7, 'reserved']]);
+  assert.ok(mine[0].expires_at && mine[0].hard_limit);
+  const onlyB = JSON.parse((await c.callTool({ name: 'my_tasks', arguments: { repo: 'org/b' } })).content[0].text);
+  assert.deepEqual(onlyB.map((t) => t.number), [7]);
 });
