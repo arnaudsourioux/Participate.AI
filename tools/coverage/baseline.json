@@ -6,7 +6,7 @@
   },
   "tools/budget-proxy": {
     "lines": 100,
-    "branches": 96.88,
+    "branches": 96.91,
     "functions": 95.23
   },
   "tools/docs-check": {

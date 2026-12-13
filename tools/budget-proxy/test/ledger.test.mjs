@@ -220,6 +220,23 @@ test('lock: a leftover lock file blocks with a clear reason, also when unreadabl
   assert.ok(!fs.existsSync(lockFile(dir)));
 });
 
+// Covers the non-EEXIST branch of lock(). Without it the branch is only reported by
+// some test processes, so merged coverage changed between runs (flaky threshold).
+test('lock: a lock file that cannot be created fails closed and leaves no journal', (t) => {
+  const dir = tmp();
+  const real = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(file).endsWith('journal.lock')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return real.call(fs, file, ...rest);
+  });
+  const l = openLedger({ dir, capUsd: 1 });
+  assert.equal(l.status().state, 'failed');
+  assert.match(l.status().reason, /journal unreadable: EACCES/);
+  assert.equal(l.reserve('a', 0.1).ok, false);
+  assert.ok(!fs.existsSync(journal(dir)) && !fs.existsSync(lockFile(dir)));
+  l.close();
+});
+
 test('property: concurrent ledgers on one directory never exceed the cap together', () => {
   let seed = 7;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
