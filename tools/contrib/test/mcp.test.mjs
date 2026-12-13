@@ -407,6 +407,16 @@ test('open_pr opens one PR, then updates its body instead of opening a second', 
   assert.match(fake.db.pulls.get(2).body, /## Result\nDone, review fixed\n[\s\S]*## Next useful check\nrun on Windows\n/);
 });
 
+test('open_pr refuses to update a PR someone else opened from the same branch', async () => {
+  const { fake, call } = await pushed();
+  fake.addPull(5, { login: 'mallory', body: 'x', headRef: 'alice:task-1' });
+  const r = await call('open_pr', prArgs);
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /pull request #5 for alice:task-1 was opened by mallory, not you/);
+  assert.deepEqual([fake.db.pulls.size, fake.db.pulls.get(5).body], [1, 'x']);
+  fake.db.pulls.get(5).user = {};
+  assert.match((await call('open_pr', prArgs)).content[0].text, /opened by someone else/);
+});
+
 test('open_pr refuses injected metadata, foreign closing keywords and oversized bodies', async () => {
   const { fake, call } = await pushed();
   const refused = async (args, re) => { const r = await call('open_pr', { ...prArgs, ...args }); assert.equal(r.isError, true); assert.match(r.content[0].text, re); };

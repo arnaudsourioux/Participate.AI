@@ -274,8 +274,10 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     const parsed = parseMetadata(body), missing = missingEvidence(body);
     if (parsed.errors.length || parsed.closing || parsed.task !== number || missing.length) throw new Error(`Refused: the body would fail the metadata check (${[...parsed.errors, parsed.closing, ...missing].filter(Boolean).join('; ')}).`);
     const open = await gh.get(`/repos/${upstream.full_name}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+    const mine = open.find((x) => x.user?.login?.toLowerCase() === login.toLowerCase());
+    if (!mine && open.length) throw new Error(`Refused: pull request #${open[0].number} for ${owner}:${branch} was opened by ${open[0].user?.login || 'someone else'}, not you, so the task check would fail on it. Ask a maintainer to close it, then call open_pr again.`);
     let pr, created = false;
-    if (open.length) pr = (await gh.req('PATCH', `/repos/${upstream.full_name}/pulls/${open[0].number}`, { body })).data;
+    if (mine) pr = (await gh.req('PATCH', `/repos/${upstream.full_name}/pulls/${mine.number}`, { body })).data;
     else { pr = (await gh.req('POST', `/repos/${upstream.full_name}/pulls`, { title: issue.title, head: `${owner}:${branch}`, base: upstream.default_branch, body, draft: !!draft })).data; created = true; }
     return text({ number: pr.number, url: pr.html_url, created, head: `${owner}:${branch}`, base: upstream.default_branch,
       note: `${created ? 'Opened' : 'Updated the body of'} the pull request. On a first contribution GitHub may wait for a maintainer to approve the workflows before the checks run. Follow the review with get_review; push fixes to the same branch.` });
