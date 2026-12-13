@@ -72,6 +72,10 @@ test('serves, bills a call, stops cleanly on SIGTERM and resumes from the journa
   const p = await start(env);
   assert.ok(p.url, p.stderr);
   assert.match(p.stderr(), /cap 1 USD, remaining 1 USD/);
+  const second = await start({ ...env, BUDGET_PORT: '0' });
+  assert.equal(second.code, 1, 'a second proxy on the same journal refuses to start');
+  assert.match(second.stderr, /ledger failed: journal locked by .*journal\.lock \(pid \d+\)/);
+  assert.ok(fs.existsSync(path.join(env.BUDGET_DIR, 'journal.lock')), 'the refused proxy leaves the lock of the running one');
   const tokenFile = path.join(dir, 'run', 'client-token');
   assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
   const token = fs.readFileSync(tokenFile, 'utf8').trim();
@@ -91,6 +95,7 @@ test('serves, bills a call, stops cleanly on SIGTERM and resumes from the journa
   assert.match(p.stderr(), /budget-proxy: request [\w-]+: full reservation kept \(upstream status 529\)/, 'logs go to stderr');
   const end = await p.stop();
   assert.deepEqual([end.code, end.signal], [0, null], 'clean exit');
+  assert.ok(!fs.existsSync(path.join(env.BUDGET_DIR, 'journal.lock')), 'lock removed on exit');
   assert.ok(!end.stderr.includes('sk-real-secret'));
   assert.ok(!end.stderr.includes(token), 'token never logged');
 
@@ -105,6 +110,7 @@ test('serves, bills a call, stops cleanly on SIGTERM and resumes from the journa
   const capChanged = await start({ ...env, BUDGET_CAP_USD: '2' });
   assert.equal(capChanged.code, 1);
   assert.match(capChanged.stderr, /cap changed/);
+  assert.ok(!fs.existsSync(path.join(env.BUDGET_DIR, 'journal.lock')), 'a proxy that refuses to start releases its lock');
 });
 
 test('BUDGET_CLIENT_TOKEN_FILE supplies the token; no file is written to the journal directory', async () => {
