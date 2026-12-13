@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
+import { staleReview, missingEvidence, parseCommand, applyCommand, expire, emptyState, mergeConfig, parseMetadata, checkScope, taskPaths, decodeState, renderState, checkPullRequest, parseEffort, registryEntry } from '../lib/core.mjs';
 
 const config = mergeConfig({});
 const t0 = new Date('2026-12-14T10:00:00Z');
@@ -107,4 +107,25 @@ test('registryEntry keeps the Effort string and adds effort_parsed', () => {
   const e = registryEntry('o/r', { number: 3, merged_at: '2026-12-13T00:00:00Z', user: { login: 'a' }, body: 'Task: #1\nEffort: 10k in / 1k out, $0.05, 5 min' });
   assert.equal(e.effort, '10k in / 1k out, $0.05, 5 min');
   assert.deepEqual(e.effort_parsed, { tokens_in: 10000, tokens_out: 1000, cost_usd: 0.05, minutes: 5 });
+});
+
+test('staleReview: warn 24 h before, then release; push, reply or approval stop it', () => {
+  const day = (d, h = 0) => new Date(Date.UTC(2026, 11, d, h)).toISOString();
+  const now = (d, h = 0) => new Date(Date.UTC(2026, 11, d, h));
+  const rq = { id: 1, user: { login: 'maint' }, state: 'CHANGES_REQUESTED', submitted_at: day(1), commit_id: 'a' };
+  const base = { reviews: [rq], headSha: 'a', holder: 'alice', days: 7 };
+  assert.equal(staleReview({ ...base, now: now(6) }).action, 'none');
+  const w = staleReview({ ...base, now: now(7, 1) });
+  assert.equal(w.action, 'warn');
+  assert.equal(staleReview({ ...base, now: now(7, 2), warned: `${w.reviewId}@${w.since}` }).action, 'none', 'warn once');
+  assert.equal(staleReview({ ...base, now: now(8) }).action, 'release');
+  assert.equal(staleReview({ ...base, headSha: 'b', now: now(20) }).action, 'none', 'pushed since');
+  assert.equal(staleReview({ ...base, holderComments: [day(5)], now: now(8) }).action, 'none', 'reply resets the clock');
+  assert.equal(staleReview({ ...base, holderComments: [day(5)], now: now(12) }).action, 'release');
+  const approved = { id: 2, user: { login: 'maint' }, state: 'APPROVED', submitted_at: day(2), commit_id: 'a' };
+  assert.equal(staleReview({ ...base, reviews: [rq, approved], now: now(20) }).action, 'none', 'approved later');
+  const comment = { id: 3, user: { login: 'maint' }, state: 'COMMENTED', submitted_at: day(2), commit_id: 'a' };
+  assert.equal(staleReview({ ...base, reviews: [rq, comment], now: now(9) }).action, 'release', 'a comment does not cancel the request');
+  assert.equal(staleReview({ ...base, reviews: [], now: now(20) }).action, 'none', 'unreviewed never expires');
+  assert.equal(staleReview({ ...base, reviews: [{ ...rq, user: { login: 'alice' } }], now: now(20) }).action, 'none', 'own review ignored');
 });

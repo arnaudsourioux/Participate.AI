@@ -9,6 +9,7 @@ export const LABEL_CLAIMED = 'contrib:claimed';
 export const DEFAULT_CONFIG = {
   category: 'open-source',
   lease: { minutes: 120, extend_minutes: 120, max_hours: 12, max_active: 3 },
+  review: { stale_days: 7 },
   metadata: { mode: 'warn' }, // warn | block
   paths: { allow: ['**'], deny: ['.github/**', '.contrib-ai.yml'] },
   verifier: null,
@@ -252,4 +253,29 @@ export function parseEffort(text) {
   if ((m = t.match(/(\d+(?:\.\d+)?)\s*(?:min(?:utes?|s)?|m)\b(?!\s*(?:in|out|tokens?))/i))) { minutes += +m[1]; found = true; }
   if (found) out.minutes = Math.round(minutes * 10) / 10;
   return out;
+}
+
+// ---- stalled review ----------------------------------------------------------
+
+/**
+ * Decide what to do with a task PR after a reviewer requested changes.
+ * reviews: PR reviews ({ id, user, state, submitted_at, commit_id }); headSha: current PR head;
+ * holderComments: ISO dates of comments by the holder on the PR; warned: review id already warned about.
+ * Returns { action: 'none' | 'warn' | 'release', reviewId, since }.
+ */
+export function staleReview({ reviews = [], headSha, holder, holderComments = [], now, days = 7, warned = null }) {
+  const latest = {};
+  for (const r of [...reviews].sort((a, b) => a.submitted_at.localeCompare(b.submitted_at))) {
+    if (!r.user || r.user.login === holder || r.state === 'PENDING') continue;
+    if (r.state !== 'COMMENTED' || !latest[r.user.login]) latest[r.user.login] = r;
+  }
+  const requests = Object.values(latest).filter((r) => r.state === 'CHANGES_REQUESTED').sort((a, b) => b.submitted_at.localeCompare(a.submitted_at));
+  const req = requests[0];
+  if (!req) return { action: 'none' };
+  if (req.commit_id && headSha && req.commit_id !== headSha) return { action: 'none', reviewId: req.id }; // pushed since the request
+  const since = [req.submitted_at, ...holderComments.filter((d) => d > req.submitted_at)].sort().at(-1);
+  const age = now.getTime() - Date.parse(since), limit = days * 864e5;
+  if (age >= limit) return { action: 'release', reviewId: req.id, since };
+  if (age >= limit - 864e5 && warned !== `${req.id}@${since}`) return { action: 'warn', reviewId: req.id, since };
+  return { action: 'none', reviewId: req.id, since };
 }

@@ -1,7 +1,7 @@
 // In-memory GitHub used by tests: implements only the endpoints the tools call.
 export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
   let nextId = 1000;
-  const db = { issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
+  const db = { reviews: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
 
   const api = {
@@ -10,7 +10,7 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       db.issues.set(number, { number, title, labels: labels.map((name) => ({ name })), body, state });
     },
     comment(number, login, body, association = 'NONE') {
-      const c = { id: nextId++, issue: number, user: { login, type: 'User' }, body, author_association: association };
+      const c = { id: nextId++, issue: number, user: { login, type: 'User' }, body, author_association: association, created_at: api.now || new Date().toISOString() };
       db.comments.push(c);
       return c;
     },
@@ -47,6 +47,7 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     if ((m = p.match(/^\/issues\/(\d+)\/labels\/(.+)$/)) && method === 'DELETE') { const i = db.issues.get(+m[1]); i.labels = i.labels.filter((l) => l.name !== decodeURIComponent(m[2])); return new Response(null, { status: 204 }); }
     if (p === '/labels') { db.labels ||= []; if (method === 'POST') { db.labels.push(b); return json(b, 201); } return json(db.labels); }
     if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'GET') { const x = db.pulls.get(+m[1]); return x ? json(x) : json({ message: 'Not Found' }, 404); }
+    if ((m = p.match(/^\/pulls\/(\d+)\/reviews$/))) return json(db.reviews.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((filename) => ({ filename })));
     if (p === '/pulls') { const st = u.searchParams.get('state'); return json([...db.pulls.values()].filter((x) => x.state === st)); }
     if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
