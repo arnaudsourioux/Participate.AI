@@ -21,9 +21,16 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: npm ci --prefix tools/contrib --omit=dev
-      - run: node tools/contrib/bin/contrib.mjs registry site catalogue/repos.json
+      - id: pages
+        uses: actions/configure-pages@v6
+      # Incremental: start from the published registry; the nightly cron runs a full scan to correct any drift.
+      - run: |
+          if [ "$EVENT" != schedule ]; then set -- --previous "$PAGES_URL/registry.json"; fi
+          node tools/contrib/bin/contrib.mjs registry site catalogue/repos.json "$@"
         env:
+          EVENT: ${{ github.event_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
       - run: cp catalogue/index.html site/
       - uses: actions/upload-pages-artifact@v5
         with: { path: site }
