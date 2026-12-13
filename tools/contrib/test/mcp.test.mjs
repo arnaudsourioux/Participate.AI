@@ -32,7 +32,7 @@ async function connect(fake, { runWorkflow = true } = {}) {
 test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_tasks', 'my_tasks', 'pr_block', 'release_task', 'submit_review']);
+  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_tasks', 'my_tasks', 'pr_block', 'release_task', 'start_work', 'submit_review']);
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
@@ -206,4 +206,87 @@ test('pr_block includes optional Organization and Compute; get_review verdicts',
   assert.deepEqual([merged.state, merged.verdict], ['merged', 'approved']);
   assert.equal((await call('get_review', { number: 6 })).data.verdict, 'commented', 'pending reviews are not counted');
   assert.equal((await call('get_review', { number: 7 })).isError, true, 'unknown PR');
+});
+
+async function claimed(login = 'alice', { claim = true } = {}) {
+  const fake = fakeGitHub({ repo });
+  fake.addIssue(1, { body: '### Spec\nDo X\n\n### Allowed paths\nsrc/**\n' });
+  fake.addRepo(repo, { refs: { main: 'up-sha' } });
+  const s = await connect(fake);
+  fake.actor = { login, type: 'User' };
+  if (claim) assert.equal((await s.call('claim_task', { number: 1 })).data.ok, true);
+  return { fake, ...s };
+}
+
+test('start_work refuses without a reservation of mine', async () => {
+  const { fake } = await claimed('alice');
+  fake.actor = { login: 'bob', type: 'User' };
+  const r = await (await connect(fake)).call('start_work', { number: 1 });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /no active reservation/);
+  const { call: c2 } = await claimed('carol', { claim: false });
+  assert.match((await c2('start_work', { number: 1 })).content[0].text, /no active reservation/);
+});
+
+test('start_work refuses when I own the upstream', async () => {
+  const { call } = await claimed('org');
+  const r = await call('start_work', { number: 1 });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /You own org\/proj/);
+});
+
+test('start_work creates the fork, waits for it and branches at the upstream head', async () => {
+  const { fake, call } = await claimed('alice');
+  fake.forkDelay = 1;
+  const r = await call('start_work', { number: 1 });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.equal(r.data.fork, 'alice/proj'); assert.equal(r.data.branch, 'task-1');
+  assert.deepEqual([r.data.branch_created, r.data.branch_sha], [true, 'up-sha']);
+  assert.equal(fake.db.repos.get('alice/proj').refs.get('task-1'), 'up-sha');
+  assert.deepEqual(r.data.allowed_paths, ['src/**']);
+  assert.ok(Array.isArray(r.data.denied_paths)); assert.ok('verifier' in r.data);
+  assert.equal(r.data.upstream_url, 'https://github.com/org/proj.git');
+  assert.equal(r.data.git.new_clone[0], 'git clone --branch task-1 https://github.com/alice/proj.git proj');
+  assert.equal(r.data.git.push, 'git push https://github.com/alice/proj.git task-1');
+  const again = await call('start_work', { number: 1 });
+  assert.deepEqual([again.data.fork, again.data.branch_created], ['alice/proj', false]);
+});
+
+test('start_work reuses a renamed fork and keeps an existing branch', async () => {
+  const { fake, call } = await claimed('alice');
+  fake.addRepo('alice/my-proj', { parent: repo, refs: { main: 'x', 'task-1': 'mine' } });
+  const r = await call('start_work', { number: 1 });
+  assert.deepEqual([r.data.fork, r.data.branch_created, r.data.branch_sha], ['alice/my-proj', false, 'mine']);
+  assert.match(r.data.git.new_clone[0], /alice\/my-proj\.git my-proj$/);
+  assert.equal(fake.db.repos.has('alice/proj'), false);
+});
+
+test('start_work refuses a fork with the wrong parent or owner', async () => {
+  const { fake, call } = await claimed('alice');
+  fake.forkResult = fake.addRepo('alice/other', { parent: 'x/y' });
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /parent is x\/y, not org\/proj/);
+  fake.forkResult = { full_name: 'alice/none', owner: { login: 'alice' } };
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /parent is missing/);
+  fake.forkResult = fake.addRepo('eve/proj', { parent: repo });
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /not owned by alice/);
+});
+
+test('start_work reports permission errors with the scope needed', async () => {
+  const { fake, call } = await claimed('alice');
+  fake.forkError = 403;
+  const r = await call('start_work', { number: 1 });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /-> 403 .*cannot fork org\/proj: it needs the `public_repo` scope/);
+  fake.forkError = 0; fake.refError = 404;
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /-> 404 .*cannot create a branch on alice\/proj/);
+  fake.refError = 500;
+  assert.doesNotMatch((await call('start_work', { number: 1 })).content[0].text, /scope/);
+});
+
+test('start_work gives up on a fork that never appears, and passes other errors through', async () => {
+  const { fake, call } = await claimed('alice');
+  fake.forkDelay = 99;
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /still being created/);
+  fake.failOn = [/^GET \/repos\/alice\/proj$/];
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /-> 500/);
+  fake.db.repos.get('alice/proj').hidden = 0;
+  fake.failOn = [/^GET \/repos\/alice\/proj\/git\/ref\/heads\/task-1$/];
+  assert.match((await call('start_work', { number: 1 })).content[0].text, /-> 500/);
 });
