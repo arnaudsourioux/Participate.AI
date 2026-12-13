@@ -10,6 +10,9 @@
 //   BUDGET_PORT             default 8787
 //   BUDGET_CLIENT_TOKEN_FILE  file holding the local token agents must send; if unset, a new random token
 //                           is written to <BUDGET_DIR>/client-token (mode 0600) at each start
+// Options:
+//   --accept-breach         reopen a ledger blocked by an actual cost above its reservation, after operator review.
+//                           A flag, not an environment variable, so it cannot stay set by accident.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,6 +22,10 @@ import { createProxy } from '../lib/server.mjs';
 
 const env = process.env;
 const die = (m) => { console.error(`budget-proxy: ${m}`); process.exit(1); };
+const args = process.argv.slice(2);
+const unknown = args.filter((a) => a !== '--accept-breach');
+if (unknown.length) die(`unknown option ${unknown[0]} (only --accept-breach is accepted)`);
+const acceptBreach = args.includes('--accept-breach');
 const capUsd = Number(env.BUDGET_CAP_USD);
 if (!(capUsd > 0)) die('BUDGET_CAP_USD must be a positive number');
 if (!env.BUDGET_PRICES || !env.BUDGET_PRICES_PUBKEY) die('BUDGET_PRICES and BUDGET_PRICES_PUBKEY are required');
@@ -32,8 +39,18 @@ if (!apiKey) die('BUDGET_UPSTREAM_KEY_FILE or BUDGET_UPSTREAM_KEY is required');
 delete env.BUDGET_UPSTREAM_KEY;
 
 const dir = env.BUDGET_DIR || '.budget';
-const ledger = openLedger({ dir, capUsd });
-const s = ledger.status();
+let ledger = openLedger({ dir, capUsd });
+let s = ledger.status();
+if (s.state === 'breached') {
+  if (!acceptBreach) die(`ledger breached: an actual cost exceeded its reservation (spent ${s.spent_usd} USD, reserved ${s.reserved_usd} USD, cap ${s.cap_usd} USD). Review the journal and the price table, then rerun with --accept-breach`);
+  // Reopen with the acknowledgement: the ledger writes one `ack` entry to the journal.
+  ledger.close();
+  ledger = openLedger({ dir, capUsd, acceptBreach: true });
+  s = ledger.status();
+  console.error(`budget-proxy: breach acknowledged by operator (spent ${s.spent_usd} USD, cap ${s.cap_usd} USD)`);
+} else if (acceptBreach) {
+  console.error('budget-proxy: --accept-breach ignored: ledger is not breached, nothing written');
+}
 if (s.state !== 'ok') die(`ledger ${s.state}: ${s.reason || 'operator review needed'}`);
 let clientToken;
 if (env.BUDGET_CLIENT_TOKEN_FILE) {
