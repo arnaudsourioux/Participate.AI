@@ -345,8 +345,24 @@ test('PR check comment is updated in place, never duplicated; plain PRs get a wa
 
   const plain = fake.addPull(30, { login: 'maint', body: 'Refactor', files: ['.github/x.yml'] });
   const v = await checkPR(gh, repo, plain, { now: t0 });
-  assert.deepEqual([v.blocking, fake.db.statuses.at(-1).state], [false, 'success']);
-  assert.match(fake.db.comments.filter((c) => c.issue === 30).at(-1).body, /check: warning/);
+  assert.deepEqual([v.ok, v.blocking, fake.db.statuses.at(-1).state, fake.db.statuses.at(-1).description], [true, false, 'success', 'No task linked']);
+  assert.equal(fake.db.comments.filter((c) => c.issue === 30).length, 0, 'no feedback comment without a Task line');
+});
+
+test('removing the Task line updates the existing check comment (#57)', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  const pr = fake.addPull(12, { login: 'alice', body: 'Task: abc', files: ['src/a.js'] });
+  const checks = () => fake.db.comments.filter((c) => c.issue === 12 && c.body.includes('contrib-ai:check'));
+  const v = await checkPR(gh, repo, pr, { now: t0 });
+  assert.equal(v.ok, false);
+  assert.match(checks()[0].body, /Task must be an issue number/);
+  pr.body = 'Plain maintainer change';
+  await checkPR(gh, repo, pr, { now: t0 });
+  await checkPR(gh, repo, pr, { now: t0 });
+  assert.equal(checks().length, 1);
+  assert.match(checks()[0].body, /no task linked/);
+  assert.equal(fake.db.statuses.at(-1).description, 'No task linked');
 });
 
 test('a PR that names a pull request as its task is blocked and changes no state', async () => {
