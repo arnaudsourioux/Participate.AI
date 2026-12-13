@@ -15,7 +15,7 @@ Rules enforced by the ledger:
 - A corrupt or partial journal, a changed cap or a write error refuses every new reservation.
 - An actual cost above its reservation blocks the ledger until an operator reopens it with `--accept-breach` (see below).
 - One proxy per journal directory: opening the ledger creates `journal.lock` (pid and start time) and a second proxy on the same `BUDGET_DIR` refuses to start, so two processes cannot each spend the full cap. The lock is removed on a clean stop (SIGINT, SIGTERM, start-up refusal).
-- A stale lock (after `kill -9`, a crash or a power loss) is never removed automatically. Check that no proxy runs (the pid in `journal.lock`, e.g. `ps -p <pid>`), then delete the file: `rm <BUDGET_DIR>/journal.lock`. Reservations left open count as spent on the next start.
+- A stale lock (after `kill -9`, a second SIGINT/SIGTERM during shutdown, a crash or a power loss) is never removed automatically. Check that no proxy runs (the pid in `journal.lock`, e.g. `ps -p <pid>`), then delete the file: `rm <BUDGET_DIR>/journal.lock`. Reservations left open count as spent on the next start.
 
 ## Running it with Claude Code
 

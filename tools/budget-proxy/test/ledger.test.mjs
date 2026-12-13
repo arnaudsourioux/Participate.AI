@@ -212,7 +212,12 @@ test('lock: a leftover lock file blocks with a clear reason, also when unreadabl
   const l = openLedger({ dir, capUsd: 1 });
   assert.equal(l.status().state, 'ok');
   fs.unlinkSync(lockFile(dir)); // removed under a running ledger: close still succeeds
+  const other = openLedger({ dir, capUsd: 1 }); // and another ledger takes the directory
+  assert.equal(other.status().state, 'ok');
   l.close();
+  assert.ok(fs.existsSync(lockFile(dir)), 'close never removes a lock it no longer owns');
+  other.close();
+  assert.ok(!fs.existsSync(lockFile(dir)));
 });
 
 test('property: concurrent ledgers on one directory never exceed the cap together', () => {
