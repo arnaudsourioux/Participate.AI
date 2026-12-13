@@ -1,5 +1,8 @@
 # Handoff — review of E1-E2 (contrib-ai), 2026-12-13
 
+> Historical document, written before the first deployment. It no longer describes the current state: the repository is live, the PR check uses `pull_request` + `workflow_run` instead of `pull_request_target`, and the remaining work listed below is done. See `README.md` for the current status.
+
+
 ## Reviewer's job
 Review everything (plan, brief, code), fix or flag, then start the next steps ("Remaining work"). Do not deploy anything to GitHub without Arnaud's approval. Everything public-facing is in English.
 

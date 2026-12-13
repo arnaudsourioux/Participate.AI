@@ -40,7 +40,7 @@ npm test --prefix tools/contrib
 ```
 
 ## Status
-Prototype (milestones E1-E2), tested against a simulated GitHub, not in production yet.
+Milestones E1-E2 run on this repository: tasks, reservation, PR check, expiry sweep, registry and catalogue were tested end to end on GitHub with two accounts (2026-12-13). Peer review is available and off by default. The budget proxy (`tools/budget-proxy/`, milestone E3a) is in progress and not audited. No external contributors yet.
 
 ## License
 Apache 2.0 (`LICENSE`), provisional. The license of a future hosted orchestrator is still open.
