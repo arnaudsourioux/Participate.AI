@@ -49,11 +49,14 @@ export function parseLcov(text, pkgDir, unloaded = {}) {
   return Object.fromEntries(METRICS.map((m) => [m, t[m][0] ? Math.floor((t[m][1] / t[m][0]) * 10000) / 100 : 100]));
 }
 
+// Same figures locally and in CI: drop variables that code under test reads.
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GITHUB_|CONTRIB_|BUDGET_|RUNNER_|ACTIONS_|CI$)/.test(k)));
+
 function measure(pkg) {
   const dir = path.join(root, pkg);
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cov-')), 'lcov.info');
   const tests = fs.readdirSync(path.join(dir, 'test')).filter((f) => f.endsWith('.test.mjs')).map((f) => `test/${f}`);
-  execFileSync(process.execPath, ['--test', '--experimental-test-coverage', '--test-reporter=lcov', `--test-reporter-destination=${out}`, '--test-reporter=dot', '--test-reporter-destination=stderr', ...tests], { cwd: dir, stdio: ['ignore', 'ignore', 'inherit'] });
+  execFileSync(process.execPath, ['--test', '--experimental-test-coverage', '--test-reporter=lcov', `--test-reporter-destination=${out}`, '--test-reporter=dot', '--test-reporter-destination=stderr', ...tests], { cwd: dir, env: cleanEnv(), stdio: ['ignore', 'ignore', 'inherit'] });
   const text = fs.readFileSync(out, 'utf8');
   const seen = new Set(text.split('\n').filter((l) => l.startsWith('SF:')).map((l) => path.relative(dir, path.resolve(dir, l.slice(3)))));
   const unloaded = {};
