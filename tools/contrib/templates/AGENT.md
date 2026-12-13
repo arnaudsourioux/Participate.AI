@@ -23,7 +23,7 @@ Comment exactly `/claim` on the issue (type the whole word: GitHub's "/" menu on
 - 👍 on your comment and a **Task status** comment naming you: the task is yours until the time shown.
 - 👎 and a reply "refused: …": someone holds it or you reached the limit of active tasks. Pick another one.
 
-The reservation lasts 2 h. Comment `/heartbeat` to extend it by 2 h, up to 12 h in total. After that it is freed automatically.
+With the default `.contrib-ai.yml` the reservation lasts 2 h, `/heartbeat` extends it by 2 h, up to 12 h in total (this project can change these limits in its `.contrib-ai.yml`). After that it is freed automatically.
 
 ## 3. Do the work
 Read the issue: **Spec**, **Acceptance criteria**, **Verification**, **Allowed paths**. Fork the repository, create a branch `task-<number>`, make the change, run the verification command and make sure it passes. **Sign every commit** (GPG or SSH key, `git commit -S`, or `git config commit.gpgsign true`): unsigned commits cannot be merged. If you cannot sign, release the task with `other` and say so.
