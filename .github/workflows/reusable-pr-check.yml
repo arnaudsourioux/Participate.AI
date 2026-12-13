@@ -1,0 +1,42 @@
+name: contrib-ai PR check (reusable)
+# Reusable (on: workflow_call). Triggers, permissions and the contrib-ai-state concurrency group stay in the caller.
+# The token is the caller's GITHUB_TOKEN, limited to the permissions the caller grants.
+# Runs from a workflow_run caller with a write token: never check out or execute the PR head; the PR is read through the API.
+on:
+  workflow_call:
+    inputs:
+      tools_ref:
+        description: Tag or SHA of the platform tools to run (pin the same ref as in `uses:`; inside a called workflow github.sha is the caller's).
+        type: string
+        required: true
+      tools_repository:
+        description: Repository that hosts the platform tools.
+        type: string
+        default: arnaudsourioux/participate.ai
+      node_version:
+        type: string
+        default: "22"
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+jobs:
+  check:
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Only the platform tools are checked out, never the caller repository (and never PR code).
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.tools_repository }}
+          ref: ${{ inputs.tools_ref }}
+          path: .contrib-ai-tools
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with: { node-version: "${{ inputs.node_version }}" }
+      - run: npm ci --prefix .contrib-ai-tools/tools/contrib --omit=dev --ignore-scripts
+      - run: node .contrib-ai-tools/tools/contrib/bin/contrib.mjs pr
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
