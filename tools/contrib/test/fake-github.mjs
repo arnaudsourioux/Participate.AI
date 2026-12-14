@@ -16,8 +16,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
       db.comments.push(c);
       return c;
     },
-    addPull(number, { login, body, files = [], merged_at = null, state = 'open', updated_at = merged_at || '2026-12-01T00:00:00Z', sha = `sha${number}`, headRepo = null }) {
-      const pr = { number, user: { login }, body, head: { sha, ...(headRepo ? { repo: { full_name: headRepo } } : {}) }, merged_at, state, updated_at };
+    addPull(number, { login, body, files = [], merged_at = null, state = 'open', updated_at = merged_at || '2026-12-01T00:00:00Z', sha = `sha${number}`, headRepo = null, headRef = null }) {
+      const pr = { number, user: { login }, body, head: { sha, ...(headRepo ? { repo: { full_name: headRepo } } : {}), ...(headRef ? { label: headRef } : {}) }, merged_at, state, updated_at, html_url: `https://github.com/${repo}/pull/${number}` };
       db.pulls.set(number, pr); db.files.set(number, files);
       return pr;
     },
@@ -58,6 +58,20 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
         r.refs.set(b.ref.slice(11), b.sha); return json({ ref: b.ref, object: { sha: b.sha } }, 201);
       }
     }
+    if ((m = p.match(/^\/compare\/([^.]+)\.\.\.([^:]+):(.+)$/)) && method === 'GET') {
+      // Ahead when the fork branch differs from the upstream base (or as set in api.aheadBy).
+      const fork = [...db.repos.values()].find((x) => x.owner.login === m[2] && x.parent?.full_name === repo);
+      const head = fork?.refs.get(decodeURIComponent(m[3])), base = db.repos.get(repo)?.refs.get(m[1]);
+      if (!head) return json({ message: 'Not Found' }, 404);
+      return json({ ahead_by: api.aheadBy ?? (head === base ? 0 : 1) });
+    }
+    if (p === '/pulls' && method === 'POST') {
+      const n = Math.max(0, ...db.issues.keys(), ...db.pulls.keys()) + 1;
+      const pr = api.addPull(n, { login: api.actor?.login, body: b.body, headRef: b.head });
+      Object.assign(pr, { title: b.title, base: { ref: b.base }, draft: b.draft, html_url: `https://github.com/${repo}/pull/${n}` });
+      return json(pr, 201);
+    }
+    if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'PATCH') { const x = db.pulls.get(+m[1]); Object.assign(x, b); return json(x); }
     if (method === 'GET' && p === '/search/issues') {
       const author = (u.searchParams.get('q').match(/author:(\S+)/) || [])[1];
       return json({ total_count: [...db.pulls.values()].filter((x) => x.merged_at && x.user.login === author).length, items: [] });
@@ -89,7 +103,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
     if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((f) => (typeof f === 'string' ? { filename: f } : f)));
     if (p === '/pulls') {
       const st = u.searchParams.get('state');
-      let list = [...db.pulls.values()].filter((x) => x.state === st);
+      const head = u.searchParams.get('head');
+      let list = [...db.pulls.values()].filter((x) => x.state === st && (!head || x.head.label === head));
       if (u.searchParams.get('sort') === 'updated') list.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
       const size = +(u.searchParams.get('per_page') || 30), page = +(u.searchParams.get('page') || 1);
       api.pullPagesRead = (api.pullPagesRead || 0) + 1;
