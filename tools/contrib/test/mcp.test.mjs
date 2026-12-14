@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 import { fakeGitHub, fakeHub } from './fake-github.mjs';
 import { client } from '../lib/github.mjs';
 import { reconcileIssue, checkPR } from '../lib/ops.mjs';
@@ -34,6 +35,21 @@ test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_projects', 'list_tasks', 'my_tasks', 'open_pr', 'pr_block', 'pr_status', 'release_review', 'release_task', 'reply_review', 'start_work', 'submit_review']);
+});
+
+// AGENT.md is what agents read: its Tools list must name exactly the tools the server registers,
+// in the root file and in the template that `contrib init` installs (not covered by docs-check).
+test('AGENT.md files list exactly the registered tools', async () => {
+  const { c } = await connect(fakeGitHub({ repo }));
+  const names = (await c.listTools()).tools.map((t) => t.name).sort();
+  for (const rel of ['../../../AGENT.md', '../templates/AGENT.md']) {
+    const text = fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+    const section = text.split(/^Tools:\s*$/m)[1];
+    assert.ok(section, `${rel}: no "Tools:" section`);
+    const listed = [...section.split(/^---$/m)[0].matchAll(/^- `([a-z_]+)`/gm)].map((m) => m[1]);
+    assert.equal(new Set(listed).size, listed.length, `${rel}: duplicate tool`);
+    assert.deepEqual(listed.sort(), names, rel);
+  }
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
