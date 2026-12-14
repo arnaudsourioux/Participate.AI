@@ -1,9 +1,17 @@
 // In-memory GitHub used by tests: implements only the endpoints the tools call.
 import http from 'node:http';
 
-export function fakeGitHub({ repo = 'org/proj', config = null, description = 'demo', contents = {} } = {}) {
+/** Actions settings of a correctly set up repository; `settings` overrides one entry with another body or an HTTP status number. */
+export const GOOD_SETTINGS = {
+  permissions: { enabled: true, allowed_actions: 'all' },
+  workflow: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false },
+  'fork-pr-contributor-approval': { approval_policy: 'first_time_contributors' },
+};
+
+export function fakeGitHub({ repo = 'org/proj', config = null, description = 'demo', contents = {}, settings = {} } = {}) {
   let nextId = 1000;
-  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], checkRuns: [], workflowRuns: [], reactions: [], files: new Map(), pulls: new Map(), config };
+  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], checkRuns: [], workflowRuns: [], reactions: [], files: new Map(), pulls: new Map(), config,
+    settings: { ...GOOD_SETTINGS, ...settings } };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
 
   const api = {
@@ -16,8 +24,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
       db.comments.push(c);
       return c;
     },
-    addPull(number, { login, body, files = [], merged_at = null, state = 'open', updated_at = merged_at || '2026-12-01T00:00:00Z', sha = `sha${number}`, headRepo = null }) {
-      const pr = { number, user: { login }, body, head: { sha, ...(headRepo ? { repo: { full_name: headRepo } } : {}) }, merged_at, state, updated_at };
+    addPull(number, { login, body, files = [], merged_at = null, state = 'open', updated_at = merged_at || '2026-12-01T00:00:00Z', sha = `sha${number}`, headRepo = null, headRef = null }) {
+      const pr = { number, user: { login }, body, head: { sha, ...(headRepo ? { repo: { full_name: headRepo } } : {}), ...(headRef ? { label: headRef } : {}) }, merged_at, state, updated_at, html_url: `https://github.com/${repo}/pull/${number}` };
       db.pulls.set(number, pr); db.files.set(number, files);
       return pr;
     },
@@ -58,9 +66,27 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
         r.refs.set(b.ref.slice(11), b.sha); return json({ ref: b.ref, object: { sha: b.sha } }, 201);
       }
     }
+    if ((m = p.match(/^\/compare\/([^.]+)\.\.\.([^:]+):(.+)$/)) && method === 'GET') {
+      // Ahead when the fork branch differs from the upstream base (or as set in api.aheadBy).
+      const fork = [...db.repos.values()].find((x) => x.owner.login === m[2] && x.parent?.full_name === repo);
+      const head = fork?.refs.get(decodeURIComponent(m[3])), base = db.repos.get(repo)?.refs.get(m[1]);
+      if (!head) return json({ message: 'Not Found' }, 404);
+      return json({ ahead_by: api.aheadBy ?? (head === base ? 0 : 1) });
+    }
+    if (p === '/pulls' && method === 'POST') {
+      const n = Math.max(0, ...db.issues.keys(), ...db.pulls.keys()) + 1;
+      const pr = api.addPull(n, { login: api.actor?.login, body: b.body, headRef: b.head });
+      Object.assign(pr, { title: b.title, base: { ref: b.base }, draft: b.draft, html_url: `https://github.com/${repo}/pull/${n}` });
+      return json(pr, 201);
+    }
+    if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'PATCH') { const x = db.pulls.get(+m[1]); Object.assign(x, b); return json(x); }
     if (method === 'GET' && p === '/search/issues') {
       const author = (u.searchParams.get('q').match(/author:(\S+)/) || [])[1];
       return json({ total_count: [...db.pulls.values()].filter((x) => x.merged_at && x.user.login === author).length, items: [] });
+    }
+    if (method === 'GET' && (m = p.match(/^\/actions\/permissions(?:\/(workflow|fork-pr-contributor-approval))?$/))) {
+      const v = db.settings[m[1] || 'permissions'];
+      return typeof v === 'number' ? json({ message: v === 403 ? 'Resource not accessible by integration' : 'Not Found' }, v) : json(v);
     }
     if (method === 'GET' && p === '/user') return json({ login: api.actor?.login || 'anonymous' });
     if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description, license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
@@ -86,10 +112,17 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
     if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'GET') { const x = db.pulls.get(+m[1]); return x ? json(x) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/pulls\/(\d+)\/reviews$/))) return json(db.reviews.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/comments$/))) return json(db.reviewComments.get(+m[1]) || []);
+    if ((m = p.match(/^\/pulls\/(\d+)\/comments\/(\d+)\/replies$/)) && method === 'POST') {
+      const list = db.reviewComments.get(+m[1]) || [], root = list.find((x) => x.id === +m[2]);
+      if (!root) return json({ message: 'Not Found' }, 404);
+      const c = { id: nextId++, in_reply_to_id: root.id, path: root.path, line: root.line, user: api.actor || bot, body: b.body, created_at: api.now || new Date().toISOString() };
+      db.reviewComments.set(+m[1], [...list, c]); return json(c, 201);
+    }
     if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((f) => (typeof f === 'string' ? { filename: f } : f)));
     if (p === '/pulls') {
       const st = u.searchParams.get('state');
-      let list = [...db.pulls.values()].filter((x) => x.state === st);
+      const head = u.searchParams.get('head');
+      let list = [...db.pulls.values()].filter((x) => x.state === st && (!head || x.head.label === head));
       if (u.searchParams.get('sort') === 'updated') list.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''));
       const size = +(u.searchParams.get('per_page') || 30), page = +(u.searchParams.get('page') || 1);
       api.pullPagesRead = (api.pullPagesRead || 0) + 1;

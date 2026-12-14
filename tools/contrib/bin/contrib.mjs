@@ -3,7 +3,7 @@
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { client } from '../lib/github.mjs';
-import { doctor } from '../lib/doctor.mjs';
+import { doctor, formatResult, parseDoctorArgs } from '../lib/doctor.mjs';
 import { ensureLabels, seedTasks, parseSeedTask } from '../lib/seed.mjs';
 import { validateRepoList } from '../lib/core.mjs';
 import { PLATFORM_REPO, TEMPLATES, USAGE, NEXT_STEPS, parseInitArgs, parseRepo, defaultRef, repoFromGitConfig, render, planInit, summarize } from '../lib/init.mjs';
@@ -79,8 +79,10 @@ try {
     await mkdir(arg, { recursive: true });
     await writeFile(`${arg}/registry.json`, JSON.stringify(await buildRegistry(gh, repos, { previous }), null, 2));
   } else if (cmd === 'doctor') {
-    const results = await doctor(gh, repo);
-    for (const r of results) console.log(`${r.ok ? 'ok' : 'error'}: ${r.check}: ${r.message}`);
+    let opts;
+    try { opts = parseDoctorArgs(process.argv.slice(3)); } catch (e) { console.error(e.message); process.exit(2); }
+    const results = await doctor(gh, repo, opts);
+    for (const r of results) console.log(formatResult(r));
     if (results.some((r) => !r.ok)) process.exit(1);
   } else if (cmd === 'labels') await ensureLabels(gh, repo);
   else if (cmd === 'seed') {

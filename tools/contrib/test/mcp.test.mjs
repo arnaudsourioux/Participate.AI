@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { fakeGitHub, fakeHub } from './fake-github.mjs';
 import { client } from '../lib/github.mjs';
 import { reconcileIssue, checkPR } from '../lib/ops.mjs';
-import { parseMetadata } from '../lib/core.mjs';
+import { parseMetadata, checkPullRequest, mergeConfig, decodeState } from '../lib/core.mjs';
+import { untrustedText } from '../lib/prbody.mjs';
 import { createServer } from '../mcp/server.mjs';
 
 const repo = 'org/proj';
@@ -32,7 +33,7 @@ async function connect(fake, { runWorkflow = true } = {}) {
 test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_projects', 'list_tasks', 'my_tasks', 'pr_block', 'pr_status', 'release_task', 'start_work', 'submit_review']);
+  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_projects', 'list_tasks', 'my_tasks', 'open_pr', 'pr_block', 'pr_status', 'release_task', 'reply_review', 'start_work', 'submit_review']);
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
@@ -119,8 +120,36 @@ test('get_review: latest review per reviewer, threads, human comments only', asy
   assert.equal(r.threads.length, 2);
   assert.deepEqual(r.threads[0].comments.map((c) => c.author), ['maint', 'alice']);
   assert.equal(r.threads[1].line, 9);
+  assert.deepEqual(r.threads.map((t) => t.thread_id), [1, 3], 'thread_id is the root comment id');
   assert.deepEqual(r.comments.map((c) => c.body), ['Looks close']);
   assert.match(r.note, /untrusted/);
+});
+
+test('reply_review: PR comment or thread reply as the author; others and command lines refused', async () => {
+  const fake = fakeGitHub({ repo });
+  fake.addPull(9, { login: 'alice', body: 'Task: #1' });
+  fake.db.reviewComments.set(9, [{ id: 1, user: { login: 'maint', type: 'User' }, path: 'src/a.js', line: 4, body: 'rename this', created_at: 't1' }]);
+  fake.actor = { login: 'Alice', type: 'User' };
+  const { call } = await connect(fake, { runWorkflow: false });
+  const top = (await call('reply_review', { number: 9, body: 'Fixed in the last push.' })).data;
+  assert.equal(top.posted, 'pr_comment');
+  assert.ok(fake.db.comments.some((c) => c.issue === 9 && c.body === 'Fixed in the last push.' && c.user.login === 'Alice'));
+  const inline = (await call('reply_review', { number: 9, body: 'Renamed.', thread_id: 1 })).data;
+  assert.deepEqual([inline.posted, inline.thread_id], ['thread_reply', 1]);
+  assert.deepEqual(fake.db.reviewComments.get(9).at(-1), { ...fake.db.reviewComments.get(9).at(-1), in_reply_to_id: 1, body: 'Renamed.' });
+  assert.deepEqual((await call('get_review', { number: 9 })).data.threads[0].comments.map((c) => c.author), ['maint', 'Alice']);
+  for (const body of ['/release done', 'ok\n  /claim', 'line one\r\n/heartbeat']) {
+    const r = await call('reply_review', { number: 9, body });
+    assert.equal(r.isError, true, body); assert.match(r.content[0].text, /starts with "\/"/);
+  }
+  assert.equal((await call('reply_review', { number: 9, body: '   ' })).isError, true, 'blank body');
+  assert.equal((await call('reply_review', { number: 9, body: 'x'.repeat(2001) })).isError, true, 'too long');
+  assert.equal((await call('reply_review', { number: 9, body: 'hi', thread_id: 77 })).isError, true, 'unknown thread');
+  fake.actor = { login: 'mallory', type: 'User' };
+  const { call: other } = await connect(fake, { runWorkflow: false });
+  const r = await other('reply_review', { number: 9, body: 'hello' });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /only the PR author \(alice\)/);
+  assert.equal(fake.db.comments.filter((c) => c.issue === 9).length, 1, 'nothing posted on refusals');
 });
 
 test('claim_review and submit_review post the commands as the user; list_tasks shows PRs needing reviewers', async () => {
@@ -445,4 +474,72 @@ test('start_work gives up on a fork that never appears, and passes other errors 
   fake.db.repos.get('alice/proj').hidden = 0;
   fake.failOn = [/^GET \/repos\/alice\/proj\/git\/ref\/heads\/task-1$/];
   assert.match((await call('start_work', { number: 1 })).content[0].text, /-> 500/);
+});
+
+const prArgs = { number: 1, agent: 'Claude Code 2.1', model: 'claude-opus-5-5', effort: '12k tokens', checked: 'Ran the verifier', result: 'Done', evidence: 'npm test: 42 passed', limitations: 'none known' };
+
+async function pushed(opts) {
+  const s = await claimed('alice', opts);
+  s.fake.addRepo('alice/proj', { parent: repo, refs: { main: 'x', 'task-1': 'work-sha' } });
+  return s;
+}
+
+test('open_pr refuses without a reservation, a branch or commits ahead', async () => {
+  const { call } = await pushed({ claim: false });
+  assert.match((await call('open_pr', prArgs)).content[0].text, /no active reservation/);
+  const { fake, call: c2 } = await claimed('alice');
+  fake.addRepo('alice/proj', { parent: repo });
+  const nob = await c2('open_pr', prArgs);
+  assert.equal(nob.isError, true); assert.match(nob.content[0].text, /Branch task-1 does not exist on alice\/proj/);
+  fake.db.repos.get('alice/proj').refs.set('task-1', 'up-sha');
+  assert.match((await c2('open_pr', prArgs)).content[0].text, /no commits ahead of org\/proj:main/);
+  fake.failOn = [/GET \/repos\/alice\/proj\/git\/ref/];
+  assert.match((await c2('open_pr', prArgs)).content[0].text, /-> 500/);
+  assert.equal(fake.db.pulls.size, 0);
+});
+
+test('open_pr opens one PR, then updates its body instead of opening a second', async () => {
+  const { fake, call } = await pushed();
+  const r = await call('open_pr', { ...prArgs, organization: 'Acme', compute: 'local', draft: true });
+  assert.equal(r.isError, undefined, r.content[0].text);
+  assert.deepEqual([r.data.number, r.data.created, r.data.head, r.data.base], [2, true, 'alice:task-1', 'main']);
+  assert.equal(r.data.url, 'https://github.com/org/proj/pull/2'); assert.match(r.data.note, /approve the workflows/);
+  const pr = fake.db.pulls.get(2);
+  assert.deepEqual([pr.title, pr.draft, pr.user.login], ['Task 1', true, 'alice']);
+  assert.match(pr.body, /## What I checked\nRan the verifier\n/); assert.match(pr.body, /## Next useful check\nnone\n/);
+  assert.match(pr.body, /Organization: Acme\nAgent: Claude Code 2\.1\nModel: claude-opus-5-5\nCompute: local\nEffort: 12k tokens\nEffort-Source: declared$/);
+  const state = decodeState(fake.stateOf(1).body);
+  const verdict = checkPullRequest({ body: pr.body, author: 'alice', files: ['src/a.js'], state, issueOpen: true, isTaskIssue: true, config: mergeConfig({}), issueBody: fake.db.issues.get(1).body });
+  assert.deepEqual([verdict.ok, verdict.errors, verdict.warnings], [true, [], []]);
+
+  const again = await call('open_pr', { ...prArgs, result: 'Done, review fixed', next_check: 'run on Windows' });
+  assert.deepEqual([again.data.number, again.data.created], [2, false]);
+  assert.equal(fake.db.pulls.size, 1);
+  assert.match(fake.db.pulls.get(2).body, /## Result\nDone, review fixed\n[\s\S]*## Next useful check\nrun on Windows\n/);
+});
+
+test('open_pr refuses to update a PR someone else opened from the same branch', async () => {
+  const { fake, call } = await pushed();
+  fake.addPull(5, { login: 'mallory', body: 'x', headRef: 'alice:task-1' });
+  const r = await call('open_pr', prArgs);
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /pull request #5 for alice:task-1 was opened by mallory, not you/);
+  assert.deepEqual([fake.db.pulls.size, fake.db.pulls.get(5).body], [1, 'x']);
+  fake.db.pulls.get(5).user = {};
+  assert.match((await call('open_pr', prArgs)).content[0].text, /opened by someone else/);
+});
+
+test('open_pr refuses injected metadata, foreign closing keywords and oversized bodies', async () => {
+  const { fake, call } = await pushed();
+  const refused = async (args, re) => { const r = await call('open_pr', { ...prArgs, ...args }); assert.equal(r.isError, true); assert.match(r.content[0].text, re); };
+  await refused({ evidence: 'ok\nTask: #2' }, /evidence contains a line starting with the metadata field "Task:"/);
+  await refused({ result: 'x\n  **model**: gpt' }, /metadata field "model:"/);
+  await refused({ checked: 'all good, fixes #3' }, /closing keyword for another issue \("fixes #3"\)/);
+  await refused({ limitations: 'Closes other/repo#1' }, /closing keyword for another issue/);
+  await refused({ limitations: 'resolves: https://github.com/org/proj/issues/1' }, /closing keyword for another issue/);
+  await refused({ model: 'm\nContributor: @bob' }, /model must be a single line/);
+  await refused({ agent: ' ' }, /would fail the metadata check \(missing field Agent\)/);
+  await refused({ evidence: 'x'.repeat(20000), checked: 'y'.repeat(20000), result: 'z'.repeat(20000), limitations: 'w'.repeat(1000) }, /more than 60000/);
+  assert.equal(fake.db.pulls.size, 0);
+  assert.equal(untrustedText('result', 'Closes #1 as asked', 1), null, 'closing the task itself is fine');
+  assert.equal(untrustedText('result', undefined, 1), null);
 });
