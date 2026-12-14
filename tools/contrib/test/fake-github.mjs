@@ -1,9 +1,9 @@
 // In-memory GitHub used by tests: implements only the endpoints the tools call.
 import http from 'node:http';
 
-export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
+export function fakeGitHub({ repo = 'org/proj', config = null, description = 'demo', contents = {} } = {}) {
   let nextId = 1000;
-  const db = { reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], reactions: [], files: new Map(), pulls: new Map(), config };
+  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], checkRuns: [], workflowRuns: [], reactions: [], files: new Map(), pulls: new Map(), config };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
 
   const api = {
@@ -21,6 +21,13 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       db.pulls.set(number, pr); db.files.set(number, files);
       return pr;
     },
+    /** Another repository (e.g. a fork): `parent` is the upstream full name. Refs map branch -> sha. */
+    addRepo(fullName, { parent = null, refs = { main: 'base-sha' }, hidden = 0 } = {}) {
+      const [owner] = fullName.split('/');
+      db.repos.set(fullName, { full_name: fullName, owner: { login: owner }, default_branch: 'main', clone_url: `https://github.com/${fullName}.git`, html_url: `https://github.com/${fullName}`,
+        ...(parent ? { fork: true, parent: { full_name: parent } } : {}), refs: new Map(Object.entries(refs)), hidden });
+      return db.repos.get(fullName);
+    },
     stateOf(number) { return db.comments.find((c) => c.issue === number && c.user.login === 'github-actions[bot]' && c.body.includes('contrib-ai:state')); },
   };
 
@@ -32,13 +39,34 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     const u = new URL(url); const p = u.pathname.replace(`/repos/${repo}`, ''); const b = body ? JSON.parse(body) : null;
     if (api.failOn.some((re) => re.test(`${method} ${p}`))) return json({ message: 'fake: injected failure' }, 500);
     let m;
+    if ((m = u.pathname.match(/^\/repos\/([^/]+\/[^/]+)(\/forks|\/git\/refs|\/git\/ref\/heads\/.+)?$/)) && db.repos.has(m[1])) {
+      const r = db.repos.get(m[1]), [, , sub = ''] = m;
+      const pub = () => { const { refs, hidden, ...rest } = r; return rest; };
+      if (method === 'GET' && !sub) { if (r.hidden > 0) { r.hidden--; return json({ message: 'Not Found' }, 404); } return json(pub()); }
+      if (method === 'POST' && sub === '/forks') {
+        if (api.forkError) return json({ message: 'Resource not accessible by personal access token' }, api.forkError);
+        const login = api.actor?.login || 'anonymous';
+        const existing = [...db.repos.values()].find((x) => x.parent?.full_name === m[1] && x.owner.login === login);
+        const f = api.forkResult || existing || api.addRepo(`${login}/${m[1].split('/')[1]}`, { parent: m[1], refs: { main: 'old-sha' }, hidden: api.forkDelay || 0 });
+        const { refs, hidden, ...rest } = f;
+        return json(rest, 202);
+      }
+      if (method === 'GET' && sub.startsWith('/git/ref/heads/')) { const sha = r.refs.get(sub.slice(15)); return sha ? json({ ref: `refs/heads/${sub.slice(15)}`, object: { sha } }) : json({ message: 'Not Found' }, 404); }
+      if (method === 'POST' && sub === '/git/refs') {
+        if (api.refError) return json({ message: 'Resource not accessible by personal access token' }, api.refError);
+        if (r.refs.has(b.ref.slice(11))) return json({ message: 'Reference already exists' }, 422);
+        r.refs.set(b.ref.slice(11), b.sha); return json({ ref: b.ref, object: { sha: b.sha } }, 201);
+      }
+    }
     if (method === 'GET' && p === '/search/issues') {
       const author = (u.searchParams.get('q').match(/author:(\S+)/) || [])[1];
       return json({ total_count: [...db.pulls.values()].filter((x) => x.merged_at && x.user.login === author).length, items: [] });
     }
     if (method === 'GET' && p === '/user') return json({ login: api.actor?.login || 'anonymous' });
-    if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description: 'demo', license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
+    if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description, license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
+    if (method === 'GET' && (m = p.match(/^\/contents\/(.+)$/)) && m[1] in contents) return json({ content: Buffer.from(contents[m[1]]).toString('base64') });
     if (method === 'GET' && p === '/contents/.contrib-ai.yml') return db.config ? json({ content: Buffer.from(db.config).toString('base64') }) : json({ message: 'Not Found' }, 404);
+    if (method === 'GET' && p.startsWith('/contents/')) return json({ message: 'Not Found' }, 404);
     if (p === '/issues') {
       const labels = (u.searchParams.get('labels') || '').split(',').filter(Boolean);
       const st = u.searchParams.get('state') || 'open';
@@ -47,8 +75,8 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     }
     if ((m = p.match(/^\/issues\/(\d+)$/)) && method === 'GET') { const i = db.issues.get(+m[1]) || db.pulls.get(+m[1]); return i ? json(i.head ? { ...i, pull_request: {} } : i) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/issues\/(\d+)\/comments$/))) {
-      if (method === 'GET') return json(db.comments.filter((c) => c.issue === +m[1]));
-      const c = { id: nextId++, issue: +m[1], user: api.actor || bot, body: b.body, author_association: 'NONE' }; db.comments.push(c); return json(c, 201);
+      if (method === 'GET') return db.issues.has(+m[1]) || db.pulls.has(+m[1]) || db.comments.some((c) => c.issue === +m[1]) ? json(db.comments.filter((c) => c.issue === +m[1])) : json({ message: 'Not Found' }, 404);
+      const c = { id: nextId++, issue: +m[1], user: api.actor || bot, body: b.body, author_association: 'NONE', created_at: api.now || new Date().toISOString() }; db.comments.push(c); return json(c, 201);
     }
     if ((m = p.match(/^\/issues\/comments\/(\d+)$/)) && method === 'PATCH') { const c = db.comments.find((x) => x.id === +m[1]); c.body = b.body; return json(c); }
     if ((m = p.match(/^\/issues\/comments\/(\d+)\/reactions$/))) { db.reactions.push({ id: +m[1], content: b.content }); return json({}, 201); }
@@ -58,7 +86,7 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'GET') { const x = db.pulls.get(+m[1]); return x ? json(x) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/pulls\/(\d+)\/reviews$/))) return json(db.reviews.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/comments$/))) return json(db.reviewComments.get(+m[1]) || []);
-    if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((filename) => ({ filename })));
+    if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((f) => (typeof f === 'string' ? { filename: f } : f)));
     if (p === '/pulls') {
       const st = u.searchParams.get('state');
       let list = [...db.pulls.values()].filter((x) => x.state === st);
@@ -69,9 +97,18 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
       if (next) next.searchParams.set('page', page + 1);
       return new Response(JSON.stringify(list.slice((page - 1) * size, page * size)), { status: 200, headers: { 'content-type': 'application/json', ...(next ? { link: `<${next}>; rel="next"` } : {}) } });
     }
+    if ((m = p.match(/^\/commits\/([^/]+)\/status$/))) {
+      const latest = new Map(); // combined status: latest state per context
+      for (const st of db.statuses.filter((x) => x.sha === m[1])) latest.set(st.context, st);
+      return json({ sha: m[1], statuses: [...latest.values()] });
+    }
+    if ((m = p.match(/^\/commits\/([^/]+)\/check-runs$/))) { const runs = db.checkRuns.filter((x) => x.head_sha === m[1]); return json({ total_count: runs.length, check_runs: runs }); }
+    if (method === 'GET' && p === '/actions/runs') { const runs = db.workflowRuns.filter((x) => x.head_sha === u.searchParams.get('head_sha')); return json({ total_count: runs.length, workflow_runs: runs }); }
     if ((m = p.match(/^\/statuses\/(.+)$/))) { db.statuses.push({ sha: m[1], ...b }); return json({}, 201); }
     return json({ message: `fake: unhandled ${method} ${p}` }, 500);
   };
+  /** Answer only for this repository's own paths; used by fakeHub. */
+  api.owns = (url) => { const p = new URL(url).pathname; return p === `/repos/${repo}` || p.startsWith(`/repos/${repo}/`); };
   /** Serve the fake over HTTP on 127.0.0.1, for processes started by tests (CLI, MCP server). */
   api.serve = async () => {
     api.requests = [];
@@ -88,4 +125,14 @@ export function fakeGitHub({ repo = 'org/proj', config = null } = {}) {
     return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((ok) => { server.closeAllConnections(); server.close(ok); }) };
   };
   return api;
+}
+
+/** Several fake repositories behind one API: routes /repos/owner/name/... to the matching fake, 404 for unknown repositories. */
+export function fakeHub(...fakes) {
+  return async (url, opts) => {
+    const f = fakes.find((x) => x.owns(url));
+    if (f) return f.fetch(url, opts);
+    if (new URL(url).pathname.startsWith('/repos/')) return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+    return fakes[0].fetch(url, opts);
+  };
 }
