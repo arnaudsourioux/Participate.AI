@@ -112,6 +112,12 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
     if ((m = p.match(/^\/pulls\/(\d+)$/)) && method === 'GET') { const x = db.pulls.get(+m[1]); return x ? json(x) : json({ message: 'Not Found' }, 404); }
     if ((m = p.match(/^\/pulls\/(\d+)\/reviews$/))) return json(db.reviews.get(+m[1]) || []);
     if ((m = p.match(/^\/pulls\/(\d+)\/comments$/))) return json(db.reviewComments.get(+m[1]) || []);
+    if ((m = p.match(/^\/pulls\/(\d+)\/comments\/(\d+)\/replies$/)) && method === 'POST') {
+      const list = db.reviewComments.get(+m[1]) || [], root = list.find((x) => x.id === +m[2]);
+      if (!root) return json({ message: 'Not Found' }, 404);
+      const c = { id: nextId++, in_reply_to_id: root.id, path: root.path, line: root.line, user: api.actor || bot, body: b.body, created_at: api.now || new Date().toISOString() };
+      db.reviewComments.set(+m[1], [...list, c]); return json(c, 201);
+    }
     if ((m = p.match(/^\/pulls\/(\d+)\/files$/))) return json((db.files.get(+m[1]) || []).map((f) => (typeof f === 'string' ? { filename: f } : f)));
     if (p === '/pulls') {
       const st = u.searchParams.get('state');

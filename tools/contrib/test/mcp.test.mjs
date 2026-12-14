@@ -33,7 +33,7 @@ async function connect(fake, { runWorkflow = true } = {}) {
 test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_projects', 'list_tasks', 'my_tasks', 'open_pr', 'pr_block', 'pr_status', 'release_task', 'start_work', 'submit_review']);
+  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_projects', 'list_tasks', 'my_tasks', 'open_pr', 'pr_block', 'pr_status', 'release_task', 'reply_review', 'start_work', 'submit_review']);
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
@@ -120,8 +120,36 @@ test('get_review: latest review per reviewer, threads, human comments only', asy
   assert.equal(r.threads.length, 2);
   assert.deepEqual(r.threads[0].comments.map((c) => c.author), ['maint', 'alice']);
   assert.equal(r.threads[1].line, 9);
+  assert.deepEqual(r.threads.map((t) => t.thread_id), [1, 3], 'thread_id is the root comment id');
   assert.deepEqual(r.comments.map((c) => c.body), ['Looks close']);
   assert.match(r.note, /untrusted/);
+});
+
+test('reply_review: PR comment or thread reply as the author; others and command lines refused', async () => {
+  const fake = fakeGitHub({ repo });
+  fake.addPull(9, { login: 'alice', body: 'Task: #1' });
+  fake.db.reviewComments.set(9, [{ id: 1, user: { login: 'maint', type: 'User' }, path: 'src/a.js', line: 4, body: 'rename this', created_at: 't1' }]);
+  fake.actor = { login: 'Alice', type: 'User' };
+  const { call } = await connect(fake, { runWorkflow: false });
+  const top = (await call('reply_review', { number: 9, body: 'Fixed in the last push.' })).data;
+  assert.equal(top.posted, 'pr_comment');
+  assert.ok(fake.db.comments.some((c) => c.issue === 9 && c.body === 'Fixed in the last push.' && c.user.login === 'Alice'));
+  const inline = (await call('reply_review', { number: 9, body: 'Renamed.', thread_id: 1 })).data;
+  assert.deepEqual([inline.posted, inline.thread_id], ['thread_reply', 1]);
+  assert.deepEqual(fake.db.reviewComments.get(9).at(-1), { ...fake.db.reviewComments.get(9).at(-1), in_reply_to_id: 1, body: 'Renamed.' });
+  assert.deepEqual((await call('get_review', { number: 9 })).data.threads[0].comments.map((c) => c.author), ['maint', 'Alice']);
+  for (const body of ['/release done', 'ok\n  /claim', 'line one\r\n/heartbeat']) {
+    const r = await call('reply_review', { number: 9, body });
+    assert.equal(r.isError, true, body); assert.match(r.content[0].text, /starts with "\/"/);
+  }
+  assert.equal((await call('reply_review', { number: 9, body: '   ' })).isError, true, 'blank body');
+  assert.equal((await call('reply_review', { number: 9, body: 'x'.repeat(2001) })).isError, true, 'too long');
+  assert.equal((await call('reply_review', { number: 9, body: 'hi', thread_id: 77 })).isError, true, 'unknown thread');
+  fake.actor = { login: 'mallory', type: 'User' };
+  const { call: other } = await connect(fake, { runWorkflow: false });
+  const r = await other('reply_review', { number: 9, body: 'hello' });
+  assert.equal(r.isError, true); assert.match(r.content[0].text, /only the PR author \(alice\)/);
+  assert.equal(fake.db.comments.filter((c) => c.issue === 9).length, 1, 'nothing posted on refusals');
 });
 
 test('claim_review and submit_review post the commands as the user; list_tasks shows PRs needing reviewers', async () => {

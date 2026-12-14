@@ -166,6 +166,26 @@ test('sweep frees a task whose PR stalls after changes are requested', async () 
   assert.ok(!fake.db.issues.get(1).labels.some((l) => l.name === 'contrib:claimed'));
 });
 
+test('an inline review reply by the holder postpones the stale release', async () => {
+  const { fake, gh } = setup();
+  fake.addIssue(1);
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { now: t0, log: quiet });
+  const pr = fake.addPull(40, { login: 'alice', body: prBody(1), files: ['src/a.js'] });
+  await checkPR(gh, repo, pr, { now: t0 });
+  fake.db.reviews.set(40, [{ id: 9, user: { login: 'maint' }, state: 'CHANGES_REQUESTED', submitted_at: t0.toISOString(), commit_id: 'sha40' }]);
+  const day = (d) => new Date(t0.getTime() + d * 864e5);
+  fake.db.reviewComments.set(40, [
+    { id: 1, user: { login: 'maint' }, path: 'src/a.js', line: 1, body: 'why?', created_at: t0.toISOString() },
+    { id: 2, in_reply_to_id: 1, user: { login: 'bob' }, path: 'src/a.js', line: 1, body: 'not the holder', created_at: day(4).toISOString() },
+    { id: 3, in_reply_to_id: 1, user: { login: 'alice' }, path: 'src/a.js', line: 1, body: 'because', created_at: day(3).toISOString() },
+  ]);
+  await sweep(gh, repo, { now: day(7.1), log: quiet });
+  assert.equal(state(fake, 1).pr, 40, 'the inline reply reset the clock');
+  await sweep(gh, repo, { now: day(10.1), log: quiet });
+  assert.equal(state(fake, 1).lease, null, 'freed 7 days after the reply');
+});
+
 test('peer review through issue comments: eligibility from merged PRs, verdicts in the state', async () => {
   const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 1\npaths:\n  allow: ["src/**"]\n' });
   const gh = client({ token: 'x', fetchImpl: fake.fetch });
