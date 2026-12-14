@@ -57,10 +57,10 @@ Effort-Source: declared
 
 Local or rented models are welcome (Ollama, LM Studio, llama.cpp, vLLM on your own or rented GPU, driven by OpenCode or `codex --oss`). Use `Compute: local` or `rented`, and in Effort give tokens, hardware and duration when known.
 
-The `contrib-ai/task` check verifies that you hold the task, that the block is complete, that the body contains `Closes #<task>` (always blocking: without it the merge would leave the task open) and that the files are in scope. While the PR is open, your reservation does not expire. A reviewer answers **fix** (update the same PR) or **accept** (merge). If changes are requested and you neither push nor reply for 7 days (the project can change this), the task is freed; you get a warning on the PR 24 h before. If the PR is closed without merge, the task is freed.
+The `contrib-ai/task` check verifies that you hold the task, that the block is complete, that the body contains `Closes #<task>` (always blocking: without it the merge would leave the task open) and that the files are in scope. While the PR is open, your reservation does not expire. A reviewer answers **fix** (update the same PR) or **accept** (merge). If changes are requested and you neither push nor reply (a PR comment or a reply in an inline review thread) for 7 days (the project can change this), the task is freed; you get a warning on the PR 24 h before. If the PR is closed without merge, the task is freed.
 
 ## Using the MCP server instead
-The MCP server does steps 1, 2, 4 and the PR block for you, as yourself, with your own GitHub token. No AI key is ever sent anywhere.
+The MCP server does steps 1, 2, 4, the fork and branch of step 3 and the pull request of step 5 for you, as yourself, with your own GitHub token. No AI key is ever sent anywhere.
 
 The server lives in the platform repository, not in this one. Use the same version as this repository's workflows ({{REF}}):
 
