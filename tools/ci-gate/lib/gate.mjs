@@ -22,9 +22,10 @@ export function latestRuns(runs) {
 
 /**
  * Decide the gate from the commit's check runs and statuses (statuses are the latest per context).
+ * With `since` (ms), an expected status posted before that time counts as pending.
  * Returns { state: 'success' | 'pending' | 'failure', failed, pending, passed, key }; `key` changes whenever the picture does.
  */
-export function evaluate({ checkRuns, statuses, self = DEFAULTS.self, expect = DEFAULTS.expect, exclude = DEFAULTS.exclude }) {
+export function evaluate({ checkRuns, statuses, self = DEFAULTS.self, expect = DEFAULTS.expect, exclude = DEFAULTS.exclude, since }) {
   const skip = new Set([self, ...exclude]);
   const failed = [], pending = [], passed = [];
   for (const r of latestRuns(checkRuns)) {
@@ -39,6 +40,9 @@ export function evaluate({ checkRuns, statuses, self = DEFAULTS.self, expect = D
   for (const s of statuses) {
     contexts.add(s.context);
     if (skip.has(s.context)) continue;
+    // An expected status older than the event that started the gate (`since`, ms) is from an earlier
+    // event on the same commit (an edited PR body, say): wait for the one this event will post.
+    if (since !== undefined && expect.includes(s.context) && !(Date.parse(s.updated_at ?? s.created_at) >= since)) { pending.push(s.context); continue; }
     if (s.state === 'pending') pending.push(s.context);
     else (s.state === 'success' ? passed : failed).push(s.context);
   }
@@ -101,6 +105,16 @@ export async function waitForGate({ gh, repo, sha, now = Date.now, sleep, interv
   }
 }
 
+/** True when an open PR has `sha` as its head (fork PRs included). */
+export async function hasOpenPR(gh, repo, sha) {
+  for (let page = 1; ; page++) {
+    const prs = await gh.get(`/repos/${repo}/pulls?state=open&per_page=100&page=${page}`);
+    if (!Array.isArray(prs)) throw new Error('GitHub GET pulls: unexpected response');
+    if (prs.some((p) => p.head?.sha === sha)) return true;
+    if (prs.length < 100) return false;
+  }
+}
+
 const csv = (s, d) => (s === undefined ? d : s.split(',').map((x) => x.trim()).filter(Boolean));
 
 /** Read the gate's settings from the environment; throws on anything invalid (fail closed). */
@@ -111,9 +125,11 @@ export function config(env) {
   if (!SHA.test(sha || '')) throw new Error(`CI_GATE_SHA is not a full commit SHA: ${sha}`);
   const minutes = env.CI_GATE_TIMEOUT_MINUTES === undefined ? DEFAULTS.timeoutMs / 60_000 : Number(env.CI_GATE_TIMEOUT_MINUTES);
   if (!(minutes > 0)) throw new Error(`CI_GATE_TIMEOUT_MINUTES must be a positive number: ${env.CI_GATE_TIMEOUT_MINUTES}`);
+  const since = env.CI_GATE_SINCE ? Date.parse(env.CI_GATE_SINCE) : undefined;
+  if (Number.isNaN(since)) throw new Error(`CI_GATE_SINCE is not a date: ${env.CI_GATE_SINCE}`);
   const runUrl = env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL || 'https://github.com'}/${repo}/actions/runs/${env.GITHUB_RUN_ID}` : undefined;
   return {
-    repo, sha, runUrl, timeoutMs: minutes * 60_000,
+    repo, sha, runUrl, since, timeoutMs: minutes * 60_000,
     self: env.CI_GATE_CONTEXT || DEFAULTS.self,
     expect: csv(env.CI_GATE_EXPECT, DEFAULTS.expect),
     exclude: csv(env.CI_GATE_EXCLUDE, DEFAULTS.exclude),
@@ -127,7 +143,9 @@ export async function main({ env, client, sleep, now = Date.now, log = console.l
   const gh = client(env.GITHUB_TOKEN);
   const post = (state, description) => gh.post(`/repos/${c.repo}/statuses/${c.sha}`, { state, context: c.self, description, ...(c.runUrl ? { target_url: c.runUrl } : {}) });
   try {
-    const opts = { self: c.self, expect: c.expect, exclude: c.exclude };
+    // A closed or merged PR (the `closed` event) has nothing to gate, and its PR check posts no new status.
+    if (!(await hasOpenPR(gh, c.repo, c.sha))) { log(`ci-gate: no open PR has ${c.sha} as head, nothing to gate`); return 0; }
+    const opts = { self: c.self, expect: c.expect, exclude: c.exclude, since: c.since };
     // Read first: when every check already passed (a re-run on an `edited` event, say), keep the
     // current status instead of flipping it to pending; it is replaced after the settle poll.
     const first = await snapshot(gh, c.repo, c.sha, opts);

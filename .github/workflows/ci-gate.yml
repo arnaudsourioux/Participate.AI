@@ -10,6 +10,7 @@ on:
 permissions:
   contents: read
   checks: read
+  pull-requests: read
   statuses: write
 concurrency:
   # A newer event on the same branch replaces the wait (the newer run posts the status).
@@ -32,6 +33,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CI_GATE_SHA: ${{ github.event.workflow_run.head_sha }}
+          # End of the PR event run: an expected status older than this is from an earlier event (edited PR body).
+          CI_GATE_SINCE: ${{ github.event.workflow_run.updated_at }}
           # Waited for even before it is posted (it comes from another workflow_run job).
           CI_GATE_EXPECT: contrib-ai/task
           # Advisory status (peer review), not a merge condition.

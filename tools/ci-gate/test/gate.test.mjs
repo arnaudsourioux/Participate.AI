@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluate, latestRuns, describe, listAll, waitForGate, config, main, fetchClient, DEFAULTS } from '../lib/gate.mjs';
+import { evaluate, latestRuns, describe, listAll, waitForGate, config, main, fetchClient, hasOpenPR, DEFAULTS } from '../lib/gate.mjs';
 import { run } from '../bin/ci-gate.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -9,7 +9,7 @@ const st = (context, state) => ({ context, state });
 const task = st('contrib-ai/task', 'success');
 
 /** Fake GitHub: `frames` is a list of { checkRuns, statuses } returned poll after poll (the last one repeats). */
-function fakeGitHub(frames, { pageSize = 100, failGet = false } = {}) {
+function fakeGitHub(frames, { pageSize = 100, failGet = false, openPRs = [{ head: { sha: SHA } }] } = {}) {
   let poll = 0, frame = frames[0];
   const posts = [];
   const gh = {
@@ -17,6 +17,7 @@ function fakeGitHub(frames, { pageSize = 100, failGet = false } = {}) {
     async get(path) {
       if (failGet) throw new Error('GitHub GET -> 500');
       const page = Number(path.match(/[?&]page=(\d+)/)[1]);
+      if (path.includes('/pulls?')) return openPRs.slice((page - 1) * 100, page * 100);
       const runs = path.includes('/check-runs');
       if (runs && page === 1) frame = frames[Math.min(poll++, frames.length - 1)];
       const [list, key] = runs ? [frame.checkRuns, 'check_runs'] : [frame.statuses, 'statuses'];
@@ -278,4 +279,49 @@ test('bin run exits 2 without settings', async () => {
   const orig = console.log; const logs = []; console.log = (l) => logs.push(l);
   try { assert.equal(await run({}), 2); assert.equal(await run({ GITHUB_API_URL: 'https://x' }), 2); } finally { console.log = orig; }
   assert.match(logs[0], /GITHUB_TOKEN/);
+});
+
+test('evaluate: with since, an expected status older than the event is pending', () => {
+  const since = Date.parse('2026-12-13T22:00:00Z');
+  const at = (t, extra = {}) => ({ ...task, updated_at: t, ...extra });
+  const green = [run_('test', 'completed', 'success')];
+  assert.deepEqual(evaluate({ checkRuns: green, statuses: [at('2026-12-13T21:59:59Z')], since }).pending, ['contrib-ai/task']);
+  assert.equal(evaluate({ checkRuns: green, statuses: [at('2026-12-13T22:00:00Z')], since }).state, 'success');
+  assert.equal(evaluate({ checkRuns: green, statuses: [{ ...task, created_at: '2026-12-13T22:00:05Z' }], since }).state, 'success', 'created_at when no updated_at');
+  assert.deepEqual(evaluate({ checkRuns: green, statuses: [task], since }).pending, ['contrib-ai/task'], 'no timestamp: fail closed');
+  assert.equal(evaluate({ checkRuns: green, statuses: [task, { ...st('other', 'success'), updated_at: '2026-12-13T21:00:00Z' }], since: undefined }).state, 'success', 'no since: unchanged');
+  assert.equal(evaluate({ checkRuns: green, statuses: [at('2026-12-13T22:00:01Z'), { ...st('other', 'success'), updated_at: '2026-12-13T21:00:00Z' }], since }).state, 'success', 'only expected contexts');
+  assert.deepEqual(evaluate({ checkRuns: green, statuses: [at('2026-12-13T21:00:00Z', { state: 'failure' })], since }).state, 'pending', 'a stale failure is waited for too');
+});
+
+test('config reads CI_GATE_SINCE and refuses a bad date', () => {
+  assert.equal(config({ ...env, CI_GATE_SINCE: '2026-12-13T22:00:00Z' }).since, Date.parse('2026-12-13T22:00:00Z'));
+  assert.equal(config(env).since, undefined);
+  assert.throws(() => config({ ...env, CI_GATE_SINCE: 'yesterday' }), /not a date/);
+});
+
+test('main waits for the contrib-ai/task status of this event, not the one from an earlier event', async () => {
+  const green = [run_('test', 'completed', 'success')];
+  const gh = fakeGitHub([
+    { checkRuns: green, statuses: [{ ...task, updated_at: '2026-12-13T21:50:00Z' }] },
+    { checkRuns: green, statuses: [{ ...st('contrib-ai/task', 'failure'), updated_at: '2026-12-13T22:00:20Z' }] },
+  ]);
+  const { code, posts } = await mainWith(gh, { CI_GATE_SINCE: '2026-12-13T22:00:00Z' });
+  assert.equal(code, 1);
+  assert.deepEqual(posts.map((p) => [p.body.state, p.body.description]), [['pending', 'Waiting for the other checks'], ['failure', 'Failed: contrib-ai/task']]);
+});
+
+test('main does nothing when no open PR has the commit as head (closed or merged PR)', async () => {
+  const gh = fakeGitHub([{ checkRuns: [run_('test', 'in_progress')], statuses: [] }], { openPRs: [{ head: { sha: 'b'.repeat(40) } }] });
+  const { code, posts, logs } = await mainWith(gh);
+  assert.equal(code, 0);
+  assert.deepEqual(posts, []);
+  assert.match(logs.join('\n'), /nothing to gate/);
+});
+
+test('hasOpenPR pages through open PRs and refuses an unexpected response', async () => {
+  const many = [...Array(100).fill({ head: { sha: 'b'.repeat(40) } }), { head: { sha: SHA } }];
+  assert.equal(await hasOpenPR(fakeGitHub([{ checkRuns: [], statuses: [] }], { openPRs: many }), 'o/r', SHA), true);
+  assert.equal(await hasOpenPR(fakeGitHub([{ checkRuns: [], statuses: [] }], { openPRs: many.slice(0, 100) }), 'o/r', SHA), false);
+  await assert.rejects(hasOpenPR({ get: async () => ({}) }, 'o/r', SHA), /unexpected response/);
 });
