@@ -241,6 +241,15 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     return text(await postAndWait(pick(repo), number, body, (s) => currentReviews(s).some((x) => x.user === login)));
   }));
 
+  server.registerTool('release_review', {
+    title: 'Give a peer review slot back', description: 'Posts /release-review as you on the task issue and waits for the workflow. Use it when you reserved a review slot with claim_review and will not submit a review; refused when you hold no slot.',
+    inputSchema: { repo: repoArg, number: z.number().int().positive().describe('task issue number') },
+  }, safe(async ({ repo, number }) => {
+    const login = await whoami();
+    // Only a reserved slot can be released; a submitted review stays and the bot refuses, so "no entry of mine" is the success test.
+    return text(await postAndWait(pick(repo), number, '/release-review', (s) => !currentReviews(s).some((x) => x.user === login)));
+  }));
+
   server.registerTool('submit_review', {
     title: 'Submit a peer review', description: 'Posts /review accept|fix with your evidence on the task issue. Evidence = what you checked and the verification command you ran, with its result. Read the PR diff and run the verifier before submitting.',
     inputSchema: { repo: repoArg, number: z.number().int().positive().describe('task issue number'), verdict: z.enum(['accept', 'fix']), evidence: z.string().min(10).max(1000) },
