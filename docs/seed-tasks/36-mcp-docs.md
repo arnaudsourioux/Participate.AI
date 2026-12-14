@@ -8,13 +8,13 @@ The MCP server is documented in one long paragraph of AGENT.md and one row of AR
   - One section per tool: what it does, parameters (from the zod schemas in `server.mjs`), what it returns, when it refuses.
   - A full example session: `list_projects` → `claim_task` → `start_work` → git commands → `open_pr` → `pr_status` → `reply_review`, plus `my_tasks` / `heartbeat_task` to keep the reservation.
   - Troubleshooting: token errors, commands not answered within 2 min (the tool polls every 10 s), workflows waiting for maintainer approval on a first PR, unsigned commits.
-- AGENT.md keeps a short "Using the MCP server" section with the install command and a link to the page. README links to it.
-- The docs check must accept the tool names in the new page (extend `tools/docs-check` if it only looks in AGENT.md).
+- AGENT.md keeps a short "Using the MCP server" section with the install command and a link to the page. README links to it. In `tools/contrib/templates/AGENT.md` the link must be an absolute github.com URL to this repository (pinned to a release tag when one exists): `contrib init` copies the template into other repositories, where a relative link breaks.
+- The docs check today requires every MCP tool in AGENT.md and ARCHITECTURE.md (`surfaceRules` in `tools/docs-check/lib/repo.mjs`). Move the AGENT.md rule to the new page; keep the ARCHITECTURE.md rule.
 
 ### Acceptance criteria
 - [ ] Every tool registered in `server.mjs` has a section with all its parameters.
 - [ ] AGENT.md and its template link to the page; no tool description is lost.
-- [ ] `node tools/docs-check/bin/docs-check.mjs` passes.
+- [ ] `node tools/docs-check/bin/docs-check.mjs` and `node tools/coverage/check.mjs` pass.
 
 ### Verification
 node tools/docs-check/bin/docs-check.mjs

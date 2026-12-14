@@ -5,9 +5,9 @@ Only the MCP server (`my_tasks`) lists the tasks you hold. Humans without MCP ha
 
 - New subcommand `contrib mine [--repo owner/name ...]`: for the token's user, across `CONTRIB_REPOS` (or the given repos), print one line per held task: repo, issue number, title, status (reserved / in review), expiry and time left (e.g. `1h 12m`), hard limit, linked PR. Sorted by expiry, soonest first. Tasks expiring within 30 min are marked.
 - Reuse the logic behind MCP `my_tasks` (move it to `lib/` if needed, so both share it); token from `GITHUB_TOKEN`.
-- Fail closed: no token or unreadable repo gives a clear error line for that repo and a non-zero exit code; other repos are still listed.
+- Errors: no token is an error and exit code 2. An unreadable repo gives a clear error line for that repo and a non-zero exit code; the other repos are still listed (partial output, never silent). MCP `my_tasks` stops at the first unreadable repo today: with the shared code it returns the same per-repo error entries.
 - `--json` prints the same data as JSON.
-- Add it to `contrib help` and document it in AGENT.md (next to `my_tasks`).
+- Add it to `contrib help`, document it in AGENT.md (step 2, where keeping a task is explained) and name it in ARCHITECTURE.md (the docs check requires every CLI subcommand there).
 
 ### Acceptance criteria
 - [ ] Tests with the fake GitHub: nothing held; one reserved task; one in review (no expiry); several repos with one failing; `--json`.
