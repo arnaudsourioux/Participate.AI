@@ -33,7 +33,7 @@ async function connect(fake, { runWorkflow = true } = {}) {
 test('tools are listed', async () => {
   const { c } = await connect(fakeGitHub({ repo }));
   const names = (await c.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_projects', 'list_tasks', 'my_tasks', 'open_pr', 'pr_block', 'pr_status', 'release_task', 'reply_review', 'start_work', 'submit_review']);
+  assert.deepEqual(names, ['claim_review', 'claim_task', 'get_review', 'get_task', 'heartbeat_task', 'list_projects', 'list_tasks', 'my_tasks', 'open_pr', 'pr_block', 'pr_status', 'release_review', 'release_task', 'reply_review', 'start_work', 'submit_review']);
 });
 
 test('claim through MCP, second agent refused, release with reason', async () => {
@@ -171,6 +171,41 @@ test('claim_review and submit_review post the commands as the user; list_tasks s
   fake.actor = { login: 'alice', type: 'User' };
   const own = await call('claim_review', { number: 1 });
   assert.equal(own.data.ok, false); assert.match(own.data.refusal, /own pull request/);
+});
+
+test('release_review gives a review slot back; refused without a slot; reports when not processed in time', async () => {
+  const fake = fakeGitHub({ repo, config: 'review:\n  peer_reviews: 2\n' });
+  const gh = client({ token: 'x', fetchImpl: fake.fetch });
+  fake.addIssue(1, { title: 'T1' });
+  fake.comment(1, 'alice', '/claim');
+  await reconcileIssue(gh, repo, 1, { log: () => {} });
+  await checkPR(gh, repo, fake.addPull(12, { login: 'alice', body: 'Closes #1\n\nTask: #1\nContributor: @alice\nAgent: a\nModel: m\nEffort: unknown\nEffort-Source: declared' }));
+  fake.addPull(3, { login: 'bob', body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
+  fake.addPull(4, { login: 'carol', body: 'x', state: 'closed', merged_at: '2026-12-01T00:00:00Z' });
+  const { call } = await connect(fake);
+  const carol = await connect(fake); // another reviewer keeps a slot (own server: the login is cached)
+  fake.actor = { login: 'carol', type: 'User' };
+  assert.equal((await carol.call('claim_review', { number: 1 })).data.ok, true);
+  fake.actor = { login: 'bob', type: 'User' };
+  assert.equal((await call('claim_review', { number: 1 })).data.ok, true);
+  assert.deepEqual((await call('list_tasks', { include_reviews: true })).data.need_review, []);
+  const rel = await call('release_review', { number: 1 });
+  assert.deepEqual([rel.data.processed, rel.data.ok], [true, true]);
+  assert.ok(fake.db.comments.some((c) => c.user.login === 'bob' && c.body === '/release-review'), 'posted as the user');
+  assert.deepEqual((await call('list_tasks', { include_reviews: true })).data.need_review, [{ number: 1, title: 'T1', pr: 12, slots_left: 1 }]);
+
+  const again = await call('release_review', { number: 1 });
+  assert.equal(again.data.ok, false); assert.match(again.data.refusal, /do not hold a review slot/);
+
+  fake.actor = { login: 'carol', type: 'User' };
+  assert.equal((await carol.call('submit_review', { number: 1, verdict: 'accept', evidence: 'read the diff, npm test passes' })).data.ok, true);
+  const done = await carol.call('release_review', { number: 1 });
+  assert.equal(done.data.ok, false); assert.match(done.data.refusal, /do not hold a review slot/, 'a submitted review is not a slot to give back');
+
+  fake.actor = { login: 'bob', type: 'User' };
+  const slow = await connect(fake, { runWorkflow: false });
+  const late = await slow.call('release_review', { number: 1 });
+  assert.equal(late.data.processed, false); assert.match(late.data.note, /not processed it yet/);
 });
 
 test('stdio: the real server process starts, reads its environment and answers', async () => {
