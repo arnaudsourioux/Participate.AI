@@ -8,11 +8,12 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { client, loadState, openTasks, isPlatform } from '../lib/github.mjs';
-import { RELEASE_REASONS, LABEL_CLAIMED, CHECK_MARKER, isActive, taskPaths, currentReviews, parseMetadata, isRepoName } from '../lib/core.mjs';
+import { RELEASE_REASONS, LABEL_CLAIMED, CHECK_MARKER, isActive, taskPaths, currentReviews, parseMetadata, missingEvidence, isRepoName } from '../lib/core.mjs';
 import { getConfig } from '../lib/ops.mjs';
 import { PLATFORM_REPO } from '../lib/init.mjs';
 import { readReview, reviewVerdict, readChecks, parseCheckComment, platformComments, staleDeadline, holderReplyDates, replyReview, changedFiles, fetchCommand, UNTRUSTED_NOTE, PR_CODE_WARNING } from '../lib/pr.mjs';
 import { findOrCreateFork, ensureBranch, gitCommands } from '../lib/fork.mjs';
+import { prBody, untrustedText, MAX_BODY } from '../lib/prbody.mjs';
 
 export function createServer({ gh = client(), defaults = (process.env.CONTRIB_REPOS || '').split(',').map((x) => x.trim()).filter(Boolean), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pollMs = 10000, pollMax = 12, catalogue = (process.env.CONTRIB_CATALOGUE || '').trim() || PLATFORM_REPO } = {}) {
   const server = new McpServer({ name: 'contrib-ai', version: '0.1.0' });
@@ -34,6 +35,11 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
     const { state } = await loadState(gh, r, number);
     const config = await getConfig(gh, r);
     return { issue, state, paths: { allowed_paths: taskPaths(issue.body) || config.paths.allow, denied_paths: config.paths.deny, verifier: config.verifier } };
+  }
+
+  function mustHold(state, login, r, number) {
+    const held = summary(state);
+    if (held.holder?.toLowerCase() !== login.toLowerCase() || held.status === 'open') throw new Error(`You (${login}) hold no active reservation on ${r}#${number}. Reserve it first with claim_task.`);
   }
 
   async function postAndWait(repo, number, body, done) {
@@ -195,8 +201,7 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
   }, safe(async ({ repo, number }) => {
     const r = pick(repo), login = await whoami();
     const { state, paths } = await taskInfo(r, number);
-    const held = summary(state);
-    if (held.holder?.toLowerCase() !== login.toLowerCase() || held.status === 'open') throw new Error(`You (${login}) hold no active reservation on ${r}#${number}. Reserve it first with claim_task.`);
+    mustHold(state, login, r, number);
     const { upstream, fork } = await findOrCreateFork(gh, r, { login, sleep, pollMs, pollMax });
     const head = await gh.get(`/repos/${upstream.full_name}/git/ref/heads/${upstream.default_branch}`);
     const branch = `task-${number}`;
@@ -252,9 +257,54 @@ export function createServer({ gh = client(), defaults = (process.env.CONTRIB_RE
       compute: z.enum(['api', 'subscription', 'local', 'rented']).optional().describe('where the model ran: API key, subscription, own hardware, rented GPU'),
     },
   }, safe(async ({ number, agent, model, effort, organization, compute }) => {
-    const login = await whoami();
-    const evidence = ['## What I checked', '', '## Result', '', '## Evidence', '<links, commands run, test output>', '', '## Limitations', '', '## Next useful check', '', '---'];
-    return text([...evidence, `Closes #${number}`, '', `Task: #${number}`, `Contributor: @${login}`, ...(organization ? [`Organization: ${organization}`] : []), `Agent: ${agent}`, `Model: ${model}`, ...(compute ? [`Compute: ${compute}`] : []), `Effort: ${effort}`, 'Effort-Source: declared'].join('\n'));
+    return text(prBody({ number, login: await whoami(), agent, model, effort, organization, compute }));
+  }));
+
+  const meta = {
+    agent: z.string().max(200).describe('tool and version, e.g. Claude Code 2.1'), model: z.string().max(200),
+    effort: z.string().max(500).default('unknown').describe('input/output tokens, cost USD, duration, or unknown'), organization: z.string().max(100).optional(),
+    compute: z.enum(['api', 'subscription', 'local', 'rented']).optional().describe('where the model ran: API key, subscription, own hardware, rented GPU'),
+  };
+  const section = (what) => z.string().min(1).max(20000).describe(what);
+
+  server.registerTool('open_pr', {
+    title: 'Open the pull request', description: 'After you pushed signed commits to branch task-<number> of your fork: opens the pull request to the upstream default branch with the evidence sections and the metadata block, or updates the body of the PR already open for that branch (never a second PR). Refuses unless you hold the task and the branch has commits ahead of upstream. Your texts must not contain metadata lines (Task:, Model:, ...) or closing keywords for other issues.',
+    inputSchema: {
+      repo: repoArg, number: z.number().int().positive(), ...meta,
+      checked: section('what you checked'), result: section('the result'), evidence: section('links, commands run, test output'),
+      limitations: section('known limitations, or "none known"'), next_check: section('next useful check').optional(),
+      draft: z.boolean().optional().describe('open as a draft (ignored when the PR already exists)'),
+    },
+  }, safe(async ({ repo, number, agent, model, effort, organization, compute, checked, result, evidence, limitations, next_check, draft }) => {
+    const r = pick(repo), login = await whoami();
+    const sections = { checked, result, evidence, limitations, next_check: next_check || 'none' };
+    const fields = [...Object.entries({ agent, model, effort, organization }).map(([k, v]) => [k, v, true]), ...Object.entries(sections).map(([k, v]) => [k, v, false])];
+    for (const [name, value, inline] of fields) {
+      const why = untrustedText(name, value, number, { inline });
+      if (why) throw new Error(`Refused: ${why}.`);
+    }
+    const { issue, state } = await taskInfo(r, number);
+    mustHold(state, login, r, number);
+    const { upstream, fork } = await findOrCreateFork(gh, r, { login, sleep, pollMs, pollMax });
+    const branch = `task-${number}`, owner = fork.owner.login;
+    try { await gh.get(`/repos/${fork.full_name}/git/ref/heads/${branch}`); } catch (e) {
+      if (e.status !== 404) throw e;
+      throw new Error(`Branch ${branch} does not exist on ${fork.full_name}. Run start_work, commit, then push it.`);
+    }
+    const cmp = await gh.get(`/repos/${upstream.full_name}/compare/${upstream.default_branch}...${owner}:${branch}`);
+    if (!(cmp.ahead_by > 0)) throw new Error(`${fork.full_name}:${branch} has no commits ahead of ${upstream.full_name}:${upstream.default_branch}. Commit (signed) and push first.`);
+    const body = prBody({ number, login, agent, model, effort, organization, compute, sections });
+    if (body.length > MAX_BODY) throw new Error(`Refused: the PR body would be ${body.length} characters, more than ${MAX_BODY}. Shorten the texts and link to logs instead.`);
+    const parsed = parseMetadata(body), missing = missingEvidence(body);
+    if (parsed.errors.length || parsed.closing || parsed.task !== number || missing.length) throw new Error(`Refused: the body would fail the metadata check (${[...parsed.errors, parsed.closing, ...missing].filter(Boolean).join('; ')}).`);
+    const open = await gh.get(`/repos/${upstream.full_name}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`);
+    const mine = open.find((x) => x.user?.login?.toLowerCase() === login.toLowerCase());
+    if (!mine && open.length) throw new Error(`Refused: pull request #${open[0].number} for ${owner}:${branch} was opened by ${open[0].user?.login || 'someone else'}, not you, so the task check would fail on it. Ask a maintainer to close it, then call open_pr again.`);
+    let pr, created = false;
+    if (mine) pr = (await gh.req('PATCH', `/repos/${upstream.full_name}/pulls/${mine.number}`, { body })).data;
+    else { pr = (await gh.req('POST', `/repos/${upstream.full_name}/pulls`, { title: issue.title, head: `${owner}:${branch}`, base: upstream.default_branch, body, draft: !!draft })).data; created = true; }
+    return text({ number: pr.number, url: pr.html_url, created, head: `${owner}:${branch}`, base: upstream.default_branch,
+      note: `${created ? 'Opened' : 'Updated the body of'} the pull request. On a first contribution GitHub may wait for a maintainer to approve the workflows before the checks run. Follow the review with get_review; push fixes to the same branch.` });
   }));
 
   return server;
