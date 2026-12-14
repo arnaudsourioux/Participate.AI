@@ -1,9 +1,17 @@
 // In-memory GitHub used by tests: implements only the endpoints the tools call.
 import http from 'node:http';
 
-export function fakeGitHub({ repo = 'org/proj', config = null, description = 'demo', contents = {} } = {}) {
+/** Actions settings of a correctly set up repository; `settings` overrides one entry with another body or an HTTP status number. */
+export const GOOD_SETTINGS = {
+  permissions: { enabled: true, allowed_actions: 'all' },
+  workflow: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false },
+  'fork-pr-contributor-approval': { approval_policy: 'first_time_contributors' },
+};
+
+export function fakeGitHub({ repo = 'org/proj', config = null, description = 'demo', contents = {}, settings = {} } = {}) {
   let nextId = 1000;
-  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], checkRuns: [], workflowRuns: [], reactions: [], files: new Map(), pulls: new Map(), config };
+  const db = { repos: new Map(), reviews: new Map(), reviewComments: new Map(), issues: new Map(), comments: [], statuses: [], checkRuns: [], workflowRuns: [], reactions: [], files: new Map(), pulls: new Map(), config,
+    settings: { ...GOOD_SETTINGS, ...settings } };
   const bot = { login: 'github-actions[bot]', type: 'Bot' };
 
   const api = {
@@ -75,6 +83,10 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
     if (method === 'GET' && p === '/search/issues') {
       const author = (u.searchParams.get('q').match(/author:(\S+)/) || [])[1];
       return json({ total_count: [...db.pulls.values()].filter((x) => x.merged_at && x.user.login === author).length, items: [] });
+    }
+    if (method === 'GET' && (m = p.match(/^\/actions\/permissions(?:\/(workflow|fork-pr-contributor-approval))?$/))) {
+      const v = db.settings[m[1] || 'permissions'];
+      return typeof v === 'number' ? json({ message: v === 403 ? 'Resource not accessible by integration' : 'Not Found' }, v) : json(v);
     }
     if (method === 'GET' && p === '/user') return json({ login: api.actor?.login || 'anonymous' });
     if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description, license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });

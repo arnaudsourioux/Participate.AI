@@ -2,6 +2,7 @@
 import { parse as parseYaml } from 'yaml';
 import { readConfig } from './github.mjs';
 import { LABELS } from './seed.mjs';
+import { parseRepo, PLATFORM_REPO } from './init.mjs';
 
 export const CATEGORIES = ['open-source', 'civic', 'general-interest', 'research'];
 const KEYS = { category: 1, lease: 1, metadata: 1, paths: 1, review: 1, verifier: 1, auto_merge: 1 };
@@ -42,8 +43,60 @@ export function validateConfig(cfg) {
   return errors;
 }
 
-/** Runs every check. Returns [{ check, ok, message }]. */
-export async function doctor(gh, repo) {
+/** The three Actions settings endpoints, in the order they are reported. */
+export const SETTINGS_ENDPOINTS = { actions: '', workflow: '/workflow', forkApproval: '/fork-pr-contributor-approval' };
+const show = (v) => JSON.stringify(v);
+
+/**
+ * Pure check of the repository's Actions settings (docs/ADOPTING.md section 1).
+ * Each input is { data } (the endpoint's JSON) or { status } (an HTTP error). Fails closed: an unreadable
+ * or unknown value is an error. Every failing line ends with the settings page link.
+ */
+export function checkSettings(repo, { actions, workflow, forkApproval }) {
+  const link = `https://github.com/${parseRepo(repo)}/settings/actions`;
+  const fail = (check, message) => ({ check, ok: false, message: `${message} ${link}` });
+  const unreadable = (check, r) => fail(check, `cannot read (admin token needed; HTTP ${r.status}), or run with --skip-settings:`);
+  const out = [];
+
+  if (actions.status) out.push(unreadable('actions', actions));
+  else if (actions.data?.enabled === false) out.push(fail('actions', 'Actions are disabled: under "Actions permissions", choose "Allow all actions and reusable workflows":'));
+  else if (actions.data?.enabled !== true) out.push(fail('actions', `unexpected value enabled=${show(actions.data?.enabled)}:`));
+  // "local_only" refuses every workflow from another repository, so the platform's reusable workflows cannot run.
+  else if (actions.data.allowed_actions === 'local_only') out.push(fail('actions', `"Allow ${repo.split('/')[0]} actions and reusable workflows" blocks the platform's reusable workflows: under "Actions permissions", choose "Allow all actions and reusable workflows" or allow ${PLATFORM_REPO}:`));
+  else out.push({ check: 'actions', ok: true, message: 'enabled' });
+
+  if (workflow.status) out.push(unreadable('workflow token', workflow));
+  else {
+    const perm = workflow.data?.default_workflow_permissions;
+    if (perm === 'write') out.push(fail('workflow token', 'the default token can write: under "Workflow permissions", choose "Read repository contents and packages permissions":'));
+    else if (perm !== 'read') out.push(fail('workflow token', `unexpected value default_workflow_permissions=${show(perm)}:`));
+    else out.push({ check: 'workflow token', ok: true, message: 'read-only by default' });
+    const approve = workflow.data?.can_approve_pull_request_reviews;
+    if (approve === true) out.push({ check: 'workflow token', ok: true, warn: true, message: `workflows can approve pull requests: under "Workflow permissions", untick "Allow GitHub Actions to create and approve pull requests" ${link}` });
+    else if (approve !== false && approve !== undefined) out.push(fail('workflow token', `unexpected value can_approve_pull_request_reviews=${show(approve)}:`));
+  }
+
+  if (forkApproval.status) out.push(unreadable('fork PR approval', forkApproval));
+  else {
+    const policy = forkApproval.data?.approval_policy;
+    if (policy === 'first_time_contributors' || policy === 'all_external_contributors') out.push({ check: 'fork PR approval', ok: true, message: policy });
+    else if (policy === 'first_time_contributors_new_to_github') out.push(fail('fork PR approval', 'any account older than a few days runs workflows without approval: under "Approval for running fork pull request workflows from contributors", choose "Require approval for first-time contributors" or stricter:'));
+    else out.push(fail('fork PR approval', `unexpected value approval_policy=${show(policy)}:`));
+  }
+  return out;
+}
+
+/** Reads one settings endpoint; 403 and 404 become { status } (reported, not thrown), other errors propagate. */
+async function readSetting(gh, path) {
+  try { return { data: await gh.get(path) }; } catch (e) {
+    if (e.status === 403 || e.status === 404) return { status: e.status };
+    throw e;
+  }
+}
+
+/** Runs every check. Returns [{ check, ok, warn?, message }]. `skipSettings` leaves out the Actions settings (non-admin token). */
+export async function doctor(gh, repo, { skipSettings = false } = {}) {
+  parseRepo(repo);
   const results = [];
   const raw = await readConfig(gh, repo);
   if (raw === null) results.push({ check: '.contrib-ai.yml', ok: false, message: 'missing at the repository root' });
@@ -55,5 +108,23 @@ export async function doctor(gh, repo) {
   const have = new Set((await gh.all(`/repos/${repo}/labels`)).map((l) => l.name));
   const missing = LABELS.map((l) => l.name).filter((n) => !have.has(n));
   results.push({ check: 'labels', ok: missing.length === 0, message: missing.length ? `missing ${missing.join(', ')}; create them with \`contrib labels\`` : 'present' });
+  if (!skipSettings) {
+    const read = {};
+    for (const [k, sub] of Object.entries(SETTINGS_ENDPOINTS)) read[k] = await readSetting(gh, `/repos/${repo}/actions/permissions${sub}`);
+    results.push(...checkSettings(repo, read));
+  }
   return results;
+}
+
+/** One output line per result: ok, warn or error. */
+export const formatResult = (r) => `${r.ok ? (r.warn ? 'warn' : 'ok') : 'error'}: ${r.check}: ${r.message}`;
+
+/** Parses `contrib doctor` arguments; unknown ones are refused. */
+export function parseDoctorArgs(args) {
+  const out = { skipSettings: false };
+  for (const a of args) {
+    if (a === '--skip-settings') out.skipSettings = true;
+    else throw new Error(`unknown doctor argument "${a}" (usage: contrib doctor [--skip-settings])`);
+  }
+  return out;
 }
