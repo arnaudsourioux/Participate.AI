@@ -3,7 +3,7 @@
 ### Spec
 Registering in the catalogue is a manual PR on the platform adding `"<owner>/<repo>"` to `catalogue/repos.json` (docs/ADOPTING.md section 7). Let the tools open it.
 
-- New subcommand `contrib register` (and `init --register`): with the maintainer's token, fork `arnaudsourioux/participate.ai` if needed, create a branch `register-<owner>-<repo>` from the platform's `main`, add the entry to `catalogue/repos.json` keeping the file valid (sorted, no duplicate, same validation as `contrib registry`), commit through the contents API and open a PR titled `Register <owner>/<repo>` with a short body.
+- New subcommand `contrib register` (and `init --register`): with the maintainer's token, fork the platform repository (`PLATFORM_REPO` in `lib/init.mjs`, today `arnaudsourioux/participate.ai`) if needed, create a branch `register-<owner>-<repo>` from the platform's `main`, add the entry to `catalogue/repos.json` keeping the file valid (sorted, no duplicate, same validation as `contrib registry`), commit through the contents API and open a PR titled `Register <owner>/<repo>` with a short body.
 - Refuse (exit 1, clear reason, no API write) when: the repository is private, is already listed, an open PR for it already exists, or the name does not match `^[\w.-]+/[\w.-]+$`.
 - `--dry-run` prints the new `repos.json` diff and the PR it would open, with no write.
 - Pure logic (insert + validate) in `lib/`, API calls in a thin wrapper with injected `gh`.
