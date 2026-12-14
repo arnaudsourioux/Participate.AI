@@ -9,6 +9,7 @@ The platform repository (`arnaudsourioux/participate.ai`, called *the platform* 
 - A GitHub repository you administer, with **Actions enabled** (Settings > Actions > General).
 - **Workflow permissions**: the callers declare their own `permissions:`, so the default can stay *Read repository contents*. Do not grant more by default.
 - **Fork pull requests**: under *Approval for running fork pull request workflows from contributors*, choose *Require approval for first-time contributors* or stricter (the option *... who are new to GitHub* lets any older account run workflows without approval). You approve the first run of each new contributor; the `contrib-ai/task` check reports after that run.
+- `contrib doctor` (section 3) checks these three settings and prints the link to *Settings > Actions > General* for each one that is wrong. It needs a token with admin rights on the repository; without one it reports `cannot read (admin token needed)` and fails, and `--skip-settings` leaves the three checks out.
 - Node.js 20 or later and the [GitHub CLI](https://cli.github.com/) (`gh auth login`) on the machine you run the commands from.
 - Get the tools once, pinned to the release you will install (replace `v0.1.0` with the [latest release](https://github.com/arnaudsourioux/participate.ai/releases)):
 
@@ -58,8 +59,20 @@ Commit and push the files. Each caller is a few lines: triggers, `permissions:`,
 
 ```sh
 contrib labels   # creates task, task:proposed, contrib:claimed
-contrib doctor   # validates .contrib-ai.yml and the labels; exit 1 if a check fails
+contrib doctor   # validates .contrib-ai.yml, the labels and the Actions settings; exit 1 if a check fails
 ```
+
+Sample output on a repository where one setting is still at its default:
+
+```text
+ok: .contrib-ai.yml: valid
+ok: labels: present
+ok: actions: enabled
+ok: workflow token: read-only by default
+error: fork PR approval: any account older than a few days runs workflows without approval: under "Approval for running fork pull request workflows from contributors", choose "Require approval for first-time contributors" or stricter: https://github.com/<owner>/<repo>/settings/actions
+```
+
+A `warn:` line (for example *Allow GitHub Actions to create and approve pull requests* ticked) does not fail the run. With a token that cannot read the settings, run `contrib doctor --skip-settings` and check section 1 by hand.
 
 Both commands work on GitHub, not on your clone: `doctor` reads `.contrib-ai.yml` from the default branch, so push it there first. Fix what `doctor` reports and run it again until every line starts with `ok`.
 

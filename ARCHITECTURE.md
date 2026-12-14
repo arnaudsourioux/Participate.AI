@@ -28,7 +28,7 @@ This document describes what the code in this repository does today. The code is
 Dependencies: `tools/contrib` uses the MCP SDK, `zod` and a YAML parser; the budget proxy and the docs checker use only Node's standard library (the `docs` workflow fetches a pinned `@mermaid-js/mermaid-cli` in CI only). Node 20+ (22 in CI).
 
 ### Configuration (`.contrib-ai.yml`)
-Read from the default branch, merged over the built-in defaults (`DEFAULT_CONFIG` in `core.mjs`, one level deep); `contrib doctor` validates it. Every key below must stay documented here: the `docs` workflow fails otherwise.
+Read from the default branch, merged over the built-in defaults (`DEFAULT_CONFIG` in `core.mjs`, one level deep); `contrib doctor` validates it, along with the labels and the repository's Actions settings (Actions enabled, read-only default workflow token, fork PR approval; admin token needed, `--skip-settings` otherwise). Every key below must stay documented here: the `docs` workflow fails otherwise.
 
 | Key | Default | Effect |
 | --- | --- | --- |
