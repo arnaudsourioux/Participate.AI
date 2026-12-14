@@ -2,7 +2,7 @@
 import { parse as parseYaml } from 'yaml';
 import { readConfig } from './github.mjs';
 import { LABELS } from './seed.mjs';
-import { parseRepo } from './init.mjs';
+import { parseRepo, PLATFORM_REPO } from './init.mjs';
 
 export const CATEGORIES = ['open-source', 'civic', 'general-interest', 'research'];
 const KEYS = { category: 1, lease: 1, metadata: 1, paths: 1, review: 1, verifier: 1, auto_merge: 1 };
@@ -62,7 +62,7 @@ export function checkSettings(repo, { actions, workflow, forkApproval }) {
   else if (actions.data?.enabled === false) out.push(fail('actions', 'Actions are disabled: under "Actions permissions", choose "Allow all actions and reusable workflows":'));
   else if (actions.data?.enabled !== true) out.push(fail('actions', `unexpected value enabled=${show(actions.data?.enabled)}:`));
   // "local_only" refuses every workflow from another repository, so the platform's reusable workflows cannot run.
-  else if (actions.data.allowed_actions === 'local_only') out.push(fail('actions', `"Allow ${repo.split('/')[0]} actions and reusable workflows" blocks the platform's reusable workflows: under "Actions permissions", choose "Allow all actions and reusable workflows" or allow arnaudsourioux/participate.ai:`));
+  else if (actions.data.allowed_actions === 'local_only') out.push(fail('actions', `"Allow ${repo.split('/')[0]} actions and reusable workflows" blocks the platform's reusable workflows: under "Actions permissions", choose "Allow all actions and reusable workflows" or allow ${PLATFORM_REPO}:`));
   else out.push({ check: 'actions', ok: true, message: 'enabled' });
 
   if (workflow.status) out.push(unreadable('workflow token', workflow));

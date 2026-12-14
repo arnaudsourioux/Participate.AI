@@ -74,10 +74,6 @@ export function fakeGitHub({ repo = 'org/proj', config = null, description = 'de
       const v = db.settings[m[1] || 'permissions'];
       return typeof v === 'number' ? json({ message: v === 403 ? 'Resource not accessible by integration' : 'Not Found' }, v) : json(v);
     }
-    if (method === 'GET' && (m = p.match(/^\/actions\/permissions(?:\/(workflow|fork-pr-contributor-approval))?$/))) {
-      const v = db.settings[m[1] || 'permissions'];
-      return typeof v === 'number' ? json({ message: v === 403 ? 'Resource not accessible by integration' : 'Not Found' }, v) : json(v);
-    }
     if (method === 'GET' && p === '/user') return json({ login: api.actor?.login || 'anonymous' });
     if (method === 'GET' && p === '') return json({ html_url: `https://github.com/${repo}`, full_name: repo, description, license: { spdx_id: 'Apache-2.0' }, language: 'JavaScript', created_at: '2026-12-01T00:00:00Z' });
     if (method === 'GET' && (m = p.match(/^\/contents\/(.+)$/)) && m[1] in contents) return json({ content: Buffer.from(contents[m[1]]).toString('base64') });
